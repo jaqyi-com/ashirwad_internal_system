@@ -1,7 +1,7 @@
 import {
   LayoutDashboard, Package, Tags, Truck, ShoppingCart, Users, FileText, BarChart3,
   Settings, ArrowLeftRight, UserCheck, ClipboardList, FileSpreadsheet, History,
-  Fingerprint, UsersRound, MonitorSmartphone, Smartphone, MessageSquare, AlertTriangle,
+  Fingerprint, UsersRound, MonitorSmartphone, Smartphone, MessageSquare, AlertTriangle, Receipt,
 } from 'lucide-react';
 
 /**
@@ -30,6 +30,7 @@ export const NAV = [
     items: [
       { label: 'Purchase Orders', path: '/purchases', icon: ShoppingCart, subtitle: 'Orders and goods receiving' },
       { label: 'Suppliers', path: '/suppliers', icon: Truck, subtitle: 'Vendors and supplier contacts' },
+      { label: 'Purchase Bills', path: '/purchase-bills', icon: Receipt, subtitle: 'Bills captured from WhatsApp', roles: ['ADMIN', 'MANAGER', 'ACCOUNTANT'] },
     ],
   },
   {
@@ -37,7 +38,7 @@ export const NAV = [
     items: [
       { label: 'Delivery Challans', path: '/challans', icon: FileSpreadsheet, subtitle: 'Challans and sale orders' },
       { label: 'Customers', path: '/customers', icon: UserCheck, subtitle: 'Customer accounts' },
-      { label: 'Complaints', path: '/complaints', icon: MessageSquare, subtitle: 'WhatsApp support tickets' },
+      { label: 'Complaints', path: '/complaints', icon: MessageSquare, subtitle: 'Past WhatsApp support tickets' },
     ],
   },
   {

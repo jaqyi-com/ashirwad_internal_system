@@ -463,3 +463,86 @@ model WhatsAppSession {
   @@map("whatsapp_sessions")
 }
 
+
+// ─────────────────────────────────────────────
+// PURCHASE BILLS (captured via WhatsApp / web upload, read by AI)
+// Bills for purchases made for the group's other businesses.
+// Kept separate from inventory: they never change stock or POs.
+// ─────────────────────────────────────────────
+model PurchaseBill {
+  id             String            @id @default(cuid())
+  refNumber      String            @unique            // PB-2026-00001
+  source         BillSource        @default(WHATSAPP)
+  status         BillStatus        @default(PROCESSING)
+  waMessageId    String?           @unique            // dedupe Meta webhook retries
+  senderWaNumber String?
+  senderName     String?
+  uploadedById   String?
+
+  vendorName     String?
+  vendorGstin    String?
+  vendorPhone    String?
+  vendorAddress  String?
+  buyerName      String?
+  buyerGstin     String?
+  invoiceNumber  String?
+  invoiceDate    DateTime?
+  category       String?
+  paymentMode    String?
+  currency       String            @default("INR")
+
+  subtotal       Decimal?          @db.Decimal(12, 2)
+  cgst           Decimal?          @db.Decimal(12, 2)
+  sgst           Decimal?          @db.Decimal(12, 2)
+  igst           Decimal?          @db.Decimal(12, 2)
+  taxAmount      Decimal?          @db.Decimal(12, 2)
+  discount       Decimal?          @db.Decimal(12, 2)
+  otherCharges   Decimal?          @db.Decimal(12, 2)
+  roundOff       Decimal?          @db.Decimal(12, 2)
+  totalAmount    Decimal?          @db.Decimal(12, 2)
+
+  items          Json?             // [{ description, hsn, quantity, unit, rate, gstPercent, amount }]
+  extractedData  Json?             // raw AI output, kept for audit
+  aiModel        String?
+  confidence     Float?
+  errorMessage   String?
+  notes          String?
+  verifiedAt     DateTime?
+  verifiedById   String?
+
+  file           PurchaseBillFile?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  @@index([status])
+  @@index([createdAt])
+  @@index([invoiceDate])
+  @@index([senderWaNumber])
+  @@map("purchase_bills")
+}
+
+// Original image / PDF, in its own table so bill lists never load file bytes.
+model PurchaseBillFile {
+  id        String       @id @default(cuid())
+  billId    String       @unique
+  bill      PurchaseBill @relation(fields: [billId], references: [id], onDelete: Cascade)
+  fileName  String?
+  mimeType  String
+  size      Int
+  data      Bytes
+  createdAt DateTime     @default(now())
+
+  @@map("purchase_bill_files")
+}
+
+enum BillSource {
+  WHATSAPP
+  WEB
+}
+
+enum BillStatus {
+  PROCESSING
+  NEEDS_REVIEW
+  VERIFIED
+  FAILED
+}

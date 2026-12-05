@@ -25,6 +25,7 @@ const publicRoutes     = require('./routes/public.routes');
 const whatsappRoutes   = require('./routes/whatsapp.routes');
 const ticketRoutes     = require('./routes/ticket.routes');
 const chatRoutes       = require('./routes/chat.routes');
+const purchaseBillRoutes = require('./routes/purchaseBill.routes');
 
 const { errorHandler } = require('./middleware/error.middleware');
 
@@ -87,6 +88,7 @@ app.use('/api/public',    publicRoutes);   // No auth — QR scan endpoint
 app.use('/api/whatsapp',  whatsappRoutes); // No auth — Twilio webhook
 app.use('/api/tickets',   ticketRoutes);
 app.use('/api/chat',      chatRoutes);
+app.use('/api/purchase-bills', purchaseBillRoutes);
 
 // 404
 app.use((req, res) => res.status(404).json({ error: 'Route not found' }));

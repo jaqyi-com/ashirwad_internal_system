@@ -1,0 +1,186 @@
+const express = require('express');
+const multer = require('multer');
+const prisma = require('../config/prisma');
+const { asyncHandler } = require('../middleware/error.middleware');
+const { authenticate, authorize } = require('../middleware/auth.middleware');
+const { pageParams, httpError, round2 } = require('../utils/stock');
+const { logAudit } = require('../utils/audit');
+const billService = require('../services/bill.service');
+
+const router = express.Router();
+
+// Bills belong to the group's other businesses — finance roles only.
+const VIEW_ROLES = ['ADMIN', 'MANAGER', 'ACCOUNTANT'];
+const DELETE_ROLES = ['ADMIN', 'MANAGER'];
+router.use(authenticate, authorize(...VIEW_ROLES));
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: billService.MAX_FILE_BYTES, files: 1 },
+  fileFilter: (req, file, cb) => {
+    if (billService.SUPPORTED_MIME.test(file.mimetype)) cb(null, true);
+    else cb(httpError(400, 'Upload a JPG, PNG, WEBP, HEIC image or a PDF.'), false);
+  },
+}).single('file');
+
+const STATUSES = ['PROCESSING', 'NEEDS_REVIEW', 'VERIFIED', 'FAILED'];
+const listSelect = {
+  id: true, refNumber: true, source: true, status: true, senderWaNumber: true, senderName: true,
+  vendorName: true, vendorGstin: true, invoiceNumber: true, invoiceDate: true, category: true,
+  taxAmount: true, totalAmount: true, confidence: true, errorMessage: true, createdAt: true,
+  file: { select: { mimeType: true, size: true } },
+};
+
+function buildWhere(q) {
+  const where = {};
+  if (STATUSES.includes(q.status)) where.status = q.status;
+  if (q.source === 'WHATSAPP' || q.source === 'WEB') where.source = q.source;
+  if (q.from || q.to) {
+    where.createdAt = {};
+    if (q.from) where.createdAt.gte = new Date(q.from);
+    if (q.to) { const t = new Date(q.to); t.setHours(23, 59, 59, 999); where.createdAt.lte = t; }
+  }
+  const s = (q.search || '').trim();
+  if (s) {
+    where.OR = ['refNumber', 'vendorName', 'vendorGstin', 'invoiceNumber', 'senderName', 'senderWaNumber', 'category', 'notes']
+      .map((f) => ({ [f]: { contains: s, mode: 'insensitive' } }));
+  }
+  return where;
+}
+
+// GET /api/purchase-bills — list (never includes file bytes) + summary
+router.get('/', asyncHandler(async (req, res) => {
+  const { page, limit, skip } = pageParams(req.query, { defaultLimit: 50, maxLimit: 500 });
+  const where = buildWhere(req.query);
+  const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0);
+
+  const [bills, total, all, month, byStatus] = await Promise.all([
+    prisma.purchaseBill.findMany({ where, select: listSelect, orderBy: { createdAt: 'desc' }, skip, take: limit }),
+    prisma.purchaseBill.count({ where }),
+    prisma.purchaseBill.aggregate({ where: { status: { not: 'FAILED' } }, _sum: { totalAmount: true }, _count: true }),
+    prisma.purchaseBill.aggregate({ where: { createdAt: { gte: monthStart } }, _sum: { totalAmount: true }, _count: true }),
+    prisma.purchaseBill.groupBy({ by: ['status'], _count: true }),
+  ]);
+
+  res.json({
+    bills, total, page, totalPages: Math.ceil(total / limit),
+    summary: {
+      totalSpend: all._sum.totalAmount || 0,
+      monthCount: month._count,
+      monthSpend: month._sum.totalAmount || 0,
+      counts: Object.fromEntries(byStatus.map((r) => [r.status, r._count])),
+    },
+  });
+}));
+
+// GET /api/purchase-bills/:id — full record (without file bytes)
+router.get('/:id', asyncHandler(async (req, res) => {
+  const bill = await prisma.purchaseBill.findUnique({
+    where: { id: req.params.id },
+    include: { file: { select: { fileName: true, mimeType: true, size: true } } },
+  });
+  if (!bill) return res.status(404).json({ error: 'Bill not found.' });
+  res.json(bill);
+}));
+
+// GET /api/purchase-bills/:id/file — the original image / PDF
+router.get('/:id/file', asyncHandler(async (req, res) => {
+  const file = await prisma.purchaseBillFile.findUnique({ where: { billId: req.params.id } });
+  if (!file) return res.status(404).json({ error: 'File not found.' });
+  res.set({
+    'Content-Type': file.mimeType,
+    'Content-Length': file.size,
+    'Cache-Control': 'private, max-age=86400',
+    'Content-Disposition': `inline; filename="${(file.fileName || `bill-${req.params.id}`).replace(/["\\\r\n]/g, '')}"`,
+  });
+  res.send(Buffer.from(file.data));
+}));
+
+// POST /api/purchase-bills — upload a bill from the web app
+router.post('/', (req, res, next) => upload(req, res, (err) => {
+  if (err) return next(err.code === 'LIMIT_FILE_SIZE' ? httpError(400, 'File too large (max 4 MB).') : err);
+  next();
+}), asyncHandler(async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'Choose a bill image or PDF to upload.' });
+  const bill = await billService.createBill({
+    buffer: req.file.buffer,
+    mimeType: req.file.mimetype,
+    fileName: req.file.originalname,
+    source: 'WEB',
+    uploadedById: req.user.id,
+    senderName: req.user.name,
+    notes: req.body.notes,
+  });
+  logAudit(req, 'CREATE', 'purchase_bills', bill.id, { newData: { refNumber: bill.refNumber, status: bill.status } });
+  res.status(201).json(bill);
+}));
+
+// PUT /api/purchase-bills/:id — correct extracted fields / mark verified
+const STR_FIELDS = ['vendorName', 'vendorGstin', 'vendorPhone', 'vendorAddress', 'buyerName', 'buyerGstin', 'invoiceNumber', 'category', 'paymentMode', 'notes'];
+const NUM_FIELDS = ['subtotal', 'cgst', 'sgst', 'igst', 'taxAmount', 'discount', 'otherCharges', 'roundOff', 'totalAmount'];
+
+router.put('/:id', asyncHandler(async (req, res) => {
+  const before = await prisma.purchaseBill.findUnique({ where: { id: req.params.id }, select: { id: true, status: true, totalAmount: true, vendorName: true, invoiceNumber: true } });
+  if (!before) return res.status(404).json({ error: 'Bill not found.' });
+  const b = req.body || {};
+  const data = {};
+
+  for (const f of STR_FIELDS) if (f in b) data[f] = b[f] === null || String(b[f]).trim() === '' ? null : String(b[f]).trim().slice(0, f === 'vendorAddress' || f === 'notes' ? 1000 : 200);
+  for (const f of NUM_FIELDS) {
+    if (!(f in b)) continue;
+    if (b[f] === null || b[f] === '') { data[f] = null; continue; }
+    const n = parseFloat(b[f]);
+    if (!Number.isFinite(n)) return res.status(400).json({ error: `Invalid number for ${f}.` });
+    data[f] = round2(n);
+  }
+  if ('invoiceDate' in b) {
+    if (!b.invoiceDate) data.invoiceDate = null;
+    else {
+      const d = new Date(b.invoiceDate);
+      if (Number.isNaN(d.getTime())) return res.status(400).json({ error: 'Invalid bill date.' });
+      data.invoiceDate = d;
+    }
+  }
+  if ('items' in b) {
+    if (!Array.isArray(b.items)) return res.status(400).json({ error: 'items must be a list.' });
+    data.items = billService.mapExtraction({ items: b.items }).items;
+  }
+  if ('status' in b) {
+    if (!['NEEDS_REVIEW', 'VERIFIED'].includes(b.status)) return res.status(400).json({ error: 'Invalid status.' });
+    data.status = b.status;
+    data.verifiedAt = b.status === 'VERIFIED' ? new Date() : null;
+    data.verifiedById = b.status === 'VERIFIED' ? req.user.id : null;
+    if (b.status === 'VERIFIED') data.errorMessage = null;
+  }
+
+  const bill = await prisma.purchaseBill.update({
+    where: { id: req.params.id },
+    data,
+    include: { file: { select: { fileName: true, mimeType: true, size: true } } },
+  });
+  logAudit(req, 'UPDATE', 'purchase_bills', bill.id, { oldData: before, newData: { status: bill.status, totalAmount: bill.totalAmount, vendorName: bill.vendorName, invoiceNumber: bill.invoiceNumber } });
+  res.json(bill);
+}));
+
+// POST /api/purchase-bills/:id/reprocess — run AI reading again (overwrites extracted fields)
+router.post('/:id/reprocess', asyncHandler(async (req, res) => {
+  const exists = await prisma.purchaseBill.findUnique({ where: { id: req.params.id }, select: { id: true, status: true } });
+  if (!exists) return res.status(404).json({ error: 'Bill not found.' });
+  if (exists.status === 'VERIFIED') return res.status(400).json({ error: 'This bill is verified. Mark it as needing review before re-reading it.' });
+  await prisma.purchaseBill.update({ where: { id: exists.id }, data: { status: 'PROCESSING', errorMessage: null } });
+  await billService.processBill(exists.id);
+  const bill = await prisma.purchaseBill.findUnique({ where: { id: exists.id }, include: { file: { select: { fileName: true, mimeType: true, size: true } } } });
+  logAudit(req, 'UPDATE', 'purchase_bills', bill.id, { newData: { reprocessed: true, status: bill.status } });
+  res.json(bill);
+}));
+
+// DELETE /api/purchase-bills/:id
+router.delete('/:id', authorize(...DELETE_ROLES), asyncHandler(async (req, res) => {
+  const bill = await prisma.purchaseBill.findUnique({ where: { id: req.params.id }, select: { id: true, refNumber: true, vendorName: true, totalAmount: true } });
+  if (!bill) return res.status(404).json({ error: 'Bill not found.' });
+  await prisma.purchaseBill.delete({ where: { id: bill.id } });
+  logAudit(req, 'DELETE', 'purchase_bills', bill.id, { oldData: bill });
+  res.json({ message: 'Bill deleted.' });
+}));
+
+module.exports = router;

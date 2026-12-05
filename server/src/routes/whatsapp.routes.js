@@ -2,10 +2,14 @@ const express = require('express');
 const crypto = require('crypto');
 const prisma = require('../config/prisma');
 const whatsappService = require('../services/whatsapp.service');
-const emailService = require('../services/email.service');
-const languageService = require('../services/language.service');
-const ticketService = require('../services/ticket.service');
-const { asyncHandler } = require('../middleware/error.middleware');
+const billService = require('../services/bill.service');
+
+// Keeps the serverless function alive after we've answered Meta (no-op outside Vercel).
+let waitUntil = (p) => p;
+try { ({ waitUntil } = require('@vercel/functions')); } catch { /* optional */ }
+
+const BILLS_PER_HOUR = parseInt(process.env.BILLS_PER_HOUR_LIMIT, 10) || 30;
+const HELP_TEXT = 'Namaste! 🙏 This is the Ashirwad Enterprises purchase-bill desk.\n\n📸 Send a clear photo (or PDF) of a purchase bill and I will save it and read the details automatically.\n\nTip: lay the bill flat, in good light, with all four corners visible.';
 
 const router = express.Router();
 
@@ -43,172 +47,105 @@ function hasValidSignature(req) {
   return given.length === expected.length && crypto.timingSafeEqual(given, expected);
 }
 
-router.post('/webhook', asyncHandler(async (req, res) => {
+/**
+ * Incoming WhatsApp messages → purchase-bill capture.
+ * Photos / PDFs are stored with the original file, read by AI and summarised back.
+ * Any other message gets instructions. (The old complaint flow was retired; existing
+ * tickets remain available under /api/tickets.)
+ */
+router.post('/webhook', (req, res) => {
   if (!hasValidSignature(req)) {
     console.warn('[WhatsApp] Rejected webhook with invalid signature');
     return res.sendStatus(401);
   }
-  try {
-    const body = req.body;
+  const body = req.body;
+  if (body?.object !== 'whatsapp_business_account') return res.sendStatus(404);
 
-    // Validate incoming webhook structure from Meta
-    if (body.object !== 'whatsapp_business_account') {
-      return res.sendStatus(404);
-    }
+  // Answer Meta immediately so it doesn't retry while the AI reads the bill.
+  res.sendStatus(200);
+  waitUntil(handleWebhook(body).catch((e) => console.error('[WhatsApp] webhook processing error:', e)));
+});
 
-  // Iterate over entries and changes
-  for (const entry of body.entry) {
-    for (const change of entry.changes) {
-      const value = change.value;
-      
-      // We only care about incoming messages
-      if (value && value.messages && value.messages[0]) {
-        const message = value.messages[0];
-        
-        // Only process text messages for now
-        if (message.type !== 'text') continue;
-
-        const waNumber = message.from; // Usually in format "919876543210"
-        const messageText = message.text.body.trim();
-        
-        // Extract customer name if available
-        let customerName = '';
-        if (value.contacts && value.contacts[0] && value.contacts[0].profile) {
-          customerName = value.contacts[0].profile.name || '';
-        }
-
-        // --- Core State Machine Logic ---
-        let session = await prisma.whatsAppSession.findUnique({ where: { waNumber } });
-        
-        const now = new Date();
-        if (!session || session.expiresAt < now || session.state === 'completed') {
-          // New conversation
-          const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000); // 24h
-          if (session) {
-            session = await prisma.whatsAppSession.update({
-              where: { waNumber },
-              data: { state: 'awaiting_complaint', tempComplaint: null, emailAttempts: 0, expiresAt }
-            });
-          } else {
-            session = await prisma.whatsAppSession.create({
-              data: { waNumber, state: 'awaiting_complaint', expiresAt }
-            });
-          }
-
-          await whatsappService.sendMessage(
-            waNumber, 
-            `Hello ${customerName}! Welcome to Ashirwad Enterprises Support.\n\nPlease describe your complaint in detail. You can type in English, Hindi, or Hinglish.`
-          );
-          continue;
-        }
-
-        // Handle existing session states
-        if (session.state === 'awaiting_complaint') {
-          // Process complaint and ask for email
-          await prisma.whatsAppSession.update({
-            where: { waNumber },
-            data: { state: 'awaiting_email', tempComplaint: messageText }
-          });
-
-          await whatsappService.sendMessage(
-            waNumber,
-            'Got it. Please share your email ID so we can send you the ticket confirmation and updates.'
-          );
-          continue;
-        }
-
-        if (session.state === 'awaiting_email') {
-          // Validate email
-          const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-          const isValidEmail = emailRegex.test(messageText);
-
-          let customerEmail = null;
-          let emailPending = false;
-
-          if (isValidEmail) {
-            customerEmail = messageText;
-          } else {
-            const attempts = session.emailAttempts + 1;
-            if (attempts < 2) {
-              // Re-prompt once
-              await prisma.whatsAppSession.update({
-                where: { waNumber },
-                data: { emailAttempts: attempts }
-              });
-              await whatsappService.sendMessage(
-                waNumber,
-                'That doesn\'t look like a valid email address. Please try again (e.g. name@example.com).'
-              );
-              continue;
-            } else {
-              // Proceed without email after 2 failed attempts
-              emailPending = true;
-            }
-          }
-
-          // Process language
-          const originalComplaint = session.tempComplaint;
-          const { language, translatedText } = await languageService.detectAndTranslate(originalComplaint);
-
-          // Create ticket (add prefix so UI knows it's whatsapp)
-          const formattedWaNumber = `whatsapp:+${waNumber}`;
-          const ticket = await ticketService.createTicket({
-            customerWaNumber: formattedWaNumber,
-            customerName,
-            customerEmail,
-            emailPending,
-            originalComplaint,
-            languageDetected: language,
-            translatedComplaint: translatedText,
-          });
-
-          // Mark session completed
-          await prisma.whatsAppSession.update({
-            where: { waNumber },
-            data: { state: 'completed', tempComplaint: null }
-          });
-
-          // Async notifications (fire and forget)
-          // 1. Notify Admin
-          try {
-            await emailService.sendAdminNotification(ticket);
-            await prisma.complaintTicket.update({ where: { id: ticket.id }, data: { adminNotified: true } });
-          } catch (e) {
-            console.error('Failed to notify admin:', e.message);
-          }
-
-          // 2. Notify Customer (WhatsApp)
-          try {
-            await whatsappService.sendMessage(
-              waNumber,
-              `Thank you! Your complaint has been registered.\n\n*Ticket ID:* ${ticket.ticketNumber}\n\nOur team will contact you shortly to resolve this issue.`
-            );
-            await prisma.complaintTicket.update({ where: { id: ticket.id }, data: { customerConfirmed: true } });
-          } catch (e) {
-            console.error('Failed to notify customer on WhatsApp:', e.message);
-          }
-
-          // 3. Notify Customer (Email)
-          if (customerEmail) {
-            try {
-              await emailService.sendCustomerConfirmation(ticket);
-            } catch (e) {
-              console.error('Failed to notify customer via email:', e.message);
-            }
-          }
+async function handleWebhook(body) {
+  for (const entry of body.entry || []) {
+    for (const change of entry.changes || []) {
+      const value = change.value || {};
+      const contactName = value.contacts?.[0]?.profile?.name || '';
+      for (const message of value.messages || []) {
+        try {
+          await handleMessage(message, contactName);
+        } catch (e) {
+          console.error(`[WhatsApp] failed to handle message ${message.id}:`, e.message);
         }
       }
     }
   }
-    
-    // Successfully processed everything, send 200 OK so Meta doesn't retry
-    res.sendStatus(200);
+}
 
-  } catch (error) {
-    console.error('Webhook processing error:', error);
-    // Meta requires 200 OK even on failures to prevent endless retries
-    res.sendStatus(200); 
+async function reply(to, text) {
+  try { await whatsappService.sendMessage(to, text); } catch { /* logged in service */ }
+}
+
+async function handleMessage(message, contactName) {
+  const from = message.from;
+  const media = message.type === 'image' ? message.image
+    : message.type === 'document' ? message.document : null;
+
+  if (!media) {
+    // Only answer things a person typed or sent; ignore reactions/system events.
+    if (['text', 'audio', 'video', 'sticker', 'location', 'contacts', 'interactive', 'button'].includes(message.type)) {
+      await reply(from, HELP_TEXT);
+    }
+    return;
   }
-}));
+
+  // Meta retries deliveries — never store the same message twice.
+  if (await prisma.purchaseBill.findUnique({ where: { waMessageId: message.id }, select: { id: true } })) return;
+
+  const mimeType = (media.mime_type || '').split(';')[0].trim().toLowerCase();
+  if (!billService.SUPPORTED_MIME.test(mimeType)) {
+    await reply(from, 'Sorry, I can only read bills sent as a photo (JPG/PNG) or a PDF. Please send it again in one of those formats.');
+    return;
+  }
+
+  const recent = await prisma.purchaseBill.count({
+    where: { senderWaNumber: from, createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) } },
+  });
+  if (recent >= BILLS_PER_HOUR) {
+    await reply(from, `You've sent ${recent} bills in the last hour, which is the limit. Please try again a little later.`);
+    return;
+  }
+
+  let file;
+  try {
+    file = await whatsappService.downloadMedia(media.id, { maxBytes: billService.MAX_FILE_BYTES });
+  } catch (e) {
+    await reply(from, e.code === 'TOO_LARGE'
+      ? 'That file is too large (max 4 MB). Please send a photo instead of a scan, or compress the PDF.'
+      : 'Sorry, I could not download that file. Please try sending it again.');
+    if (e.code !== 'TOO_LARGE') console.error('[WhatsApp] media download failed:', e.message);
+    return;
+  }
+
+  await reply(from, '📄 Got your bill — reading it now…');
+
+  let bill;
+  try {
+    bill = await billService.createBill({
+      buffer: file.buffer,
+      mimeType: (file.mimeType || mimeType).split(';')[0],
+      fileName: media.filename || null,
+      source: 'WHATSAPP',
+      waMessageId: message.id,
+      senderWaNumber: from,
+      senderName: contactName,
+      notes: media.caption || null,
+    });
+  } catch (e) {
+    if (e.code === 'P2002') return; // a concurrent retry already stored it
+    throw e;
+  }
+  await reply(from, billService.whatsappSummary(bill));
+}
 
 module.exports = router;
