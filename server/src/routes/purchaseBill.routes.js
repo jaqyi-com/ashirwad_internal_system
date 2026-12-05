@@ -3,7 +3,7 @@ const multer = require('multer');
 const prisma = require('../config/prisma');
 const { asyncHandler } = require('../middleware/error.middleware');
 const { authenticate, authorize } = require('../middleware/auth.middleware');
-const { pageParams, httpError, round2 } = require('../utils/stock');
+const { pageParams, httpError, round2, TX_OPTIONS } = require('../utils/stock');
 const { logAudit } = require('../utils/audit');
 const billService = require('../services/bill.service');
 
@@ -24,13 +24,27 @@ const upload = multer({
   },
 }).single('file');
 
-const STATUSES = ['PROCESSING', 'NEEDS_REVIEW', 'VERIFIED', 'FAILED'];
+const STATUSES = ['PROCESSING', 'NEEDS_REVIEW', 'VERIFIED', 'FAILED', 'DUPLICATE'];
 const listSelect = {
   id: true, refNumber: true, source: true, status: true, senderWaNumber: true, senderName: true,
   vendorName: true, vendorGstin: true, invoiceNumber: true, invoiceDate: true, category: true,
   taxAmount: true, totalAmount: true, confidence: true, errorMessage: true, createdAt: true,
   file: { select: { mimeType: true, size: true } },
+  duplicateOf: { select: { id: true, refNumber: true } },
 };
+const detailInclude = {
+  file: { select: { fileName: true, mimeType: true, size: true } },
+  duplicateOf: { select: billService.DUP_SELECT },
+  duplicates: { select: billService.DUP_SELECT, orderBy: { createdAt: 'asc' } },
+};
+
+/** Other bills with the same bill number that weren't auto-flagged (e.g. after a manual edit). */
+async function possibleMatches(bill) {
+  if (!bill.invoiceKey || bill.status === 'DUPLICATE') return [];
+  const linked = new Set([bill.id, bill.duplicateOfId, ...(bill.duplicates || []).map((d) => d.id)].filter(Boolean));
+  const rows = await prisma.purchaseBill.findMany({ where: { invoiceKey: bill.invoiceKey }, select: billService.DUP_SELECT, orderBy: { createdAt: 'asc' }, take: 10 });
+  return rows.filter((r) => !linked.has(r.id));
+}
 
 function buildWhere(q) {
   const where = {};
@@ -58,8 +72,8 @@ router.get('/', asyncHandler(async (req, res) => {
   const [bills, total, all, month, byStatus] = await Promise.all([
     prisma.purchaseBill.findMany({ where, select: listSelect, orderBy: { createdAt: 'desc' }, skip, take: limit }),
     prisma.purchaseBill.count({ where }),
-    prisma.purchaseBill.aggregate({ where: { status: { not: 'FAILED' } }, _sum: { totalAmount: true }, _count: true }),
-    prisma.purchaseBill.aggregate({ where: { createdAt: { gte: monthStart } }, _sum: { totalAmount: true }, _count: true }),
+    prisma.purchaseBill.aggregate({ where: { status: { notIn: ['FAILED', 'DUPLICATE'] } }, _sum: { totalAmount: true }, _count: true }),
+    prisma.purchaseBill.aggregate({ where: { createdAt: { gte: monthStart }, status: { not: 'DUPLICATE' } }, _sum: { totalAmount: true }, _count: true }),
     prisma.purchaseBill.groupBy({ by: ['status'], _count: true }),
   ]);
 
@@ -76,12 +90,9 @@ router.get('/', asyncHandler(async (req, res) => {
 
 // GET /api/purchase-bills/:id — full record (without file bytes)
 router.get('/:id', asyncHandler(async (req, res) => {
-  const bill = await prisma.purchaseBill.findUnique({
-    where: { id: req.params.id },
-    include: { file: { select: { fileName: true, mimeType: true, size: true } } },
-  });
+  const bill = await prisma.purchaseBill.findUnique({ where: { id: req.params.id }, include: detailInclude });
   if (!bill) return res.status(404).json({ error: 'Bill not found.' });
-  res.json(bill);
+  res.json({ ...bill, possibleMatches: await possibleMatches(bill) });
 }));
 
 // GET /api/purchase-bills/:id/file — the original image / PDF
@@ -112,6 +123,13 @@ router.post('/', (req, res, next) => upload(req, res, (err) => {
     senderName: req.user.name,
     notes: req.body.notes,
   });
+  if (bill.duplicateFile) {
+    const o = bill.originals;
+    return res.status(409).json({
+      error: o.length === 1 ? `This exact file was already uploaded as ${o[0].refNumber}.` : `This exact file was already uploaded (${o.map((b) => b.refNumber).join(', ')}).`,
+      duplicateOf: o,
+    });
+  }
   logAudit(req, 'CREATE', 'purchase_bills', bill.id, { newData: { refNumber: bill.refNumber, status: bill.status, extraBills: (bill.extraBills || []).map((b) => b.refNumber) } });
   res.status(201).json(bill);
 }));
@@ -121,7 +139,7 @@ const STR_FIELDS = ['vendorName', 'vendorGstin', 'vendorPhone', 'vendorAddress',
 const NUM_FIELDS = ['subtotal', 'cgst', 'sgst', 'igst', 'taxAmount', 'discount', 'otherCharges', 'roundOff', 'totalAmount'];
 
 router.put('/:id', asyncHandler(async (req, res) => {
-  const before = await prisma.purchaseBill.findUnique({ where: { id: req.params.id }, select: { id: true, status: true, totalAmount: true, vendorName: true, invoiceNumber: true } });
+  const before = await prisma.purchaseBill.findUnique({ where: { id: req.params.id }, select: { id: true, status: true, totalAmount: true, vendorName: true, invoiceNumber: true, duplicateOfId: true } });
   if (!before) return res.status(404).json({ error: 'Bill not found.' });
   const b = req.body || {};
   const data = {};
@@ -146,21 +164,19 @@ router.put('/:id', asyncHandler(async (req, res) => {
     if (!Array.isArray(b.items)) return res.status(400).json({ error: 'items must be a list.' });
     data.items = billService.mapExtraction({ items: b.items }).items;
   }
+  if ('invoiceNumber' in data) data.invoiceKey = billService.invoiceKeyOf(data.invoiceNumber);
   if ('status' in b) {
     if (!['NEEDS_REVIEW', 'VERIFIED'].includes(b.status)) return res.status(400).json({ error: 'Invalid status.' });
+    if (before.status === 'DUPLICATE') { data.duplicateOfId = null; data.notDuplicate = true; } // "Not a duplicate"
     data.status = b.status;
     data.verifiedAt = b.status === 'VERIFIED' ? new Date() : null;
     data.verifiedById = b.status === 'VERIFIED' ? req.user.id : null;
     if (b.status === 'VERIFIED') data.errorMessage = null;
   }
 
-  const bill = await prisma.purchaseBill.update({
-    where: { id: req.params.id },
-    data,
-    include: { file: { select: { fileName: true, mimeType: true, size: true } } },
-  });
-  logAudit(req, 'UPDATE', 'purchase_bills', bill.id, { oldData: before, newData: { status: bill.status, totalAmount: bill.totalAmount, vendorName: bill.vendorName, invoiceNumber: bill.invoiceNumber } });
-  res.json(bill);
+  const bill = await prisma.purchaseBill.update({ where: { id: req.params.id }, data, include: detailInclude });
+  logAudit(req, 'UPDATE', 'purchase_bills', bill.id, { oldData: before, newData: { status: bill.status, totalAmount: bill.totalAmount, vendorName: bill.vendorName, invoiceNumber: bill.invoiceNumber, duplicateOfId: bill.duplicateOfId } });
+  res.json({ ...bill, possibleMatches: await possibleMatches(bill) });
 }));
 
 // POST /api/purchase-bills/:id/reprocess — run AI reading again (overwrites extracted fields)
@@ -170,18 +186,28 @@ router.post('/:id/reprocess', asyncHandler(async (req, res) => {
   if (exists.status === 'VERIFIED') return res.status(400).json({ error: 'This bill is verified. Mark it as needing review before re-reading it.' });
   await prisma.purchaseBill.update({ where: { id: exists.id }, data: { status: 'PROCESSING', errorMessage: null } });
   await billService.processBill(exists.id, { split: false });
-  const bill = await prisma.purchaseBill.findUnique({ where: { id: exists.id }, include: { file: { select: { fileName: true, mimeType: true, size: true } } } });
+  const bill = await prisma.purchaseBill.findUnique({ where: { id: exists.id }, include: detailInclude });
   logAudit(req, 'UPDATE', 'purchase_bills', bill.id, { newData: { reprocessed: true, status: bill.status } });
-  res.json(bill);
+  res.json({ ...bill, possibleMatches: await possibleMatches(bill) });
 }));
 
 // DELETE /api/purchase-bills/:id
 router.delete('/:id', authorize(...DELETE_ROLES), asyncHandler(async (req, res) => {
   const bill = await prisma.purchaseBill.findUnique({ where: { id: req.params.id }, select: { id: true, refNumber: true, vendorName: true, totalAmount: true } });
   if (!bill) return res.status(404).json({ error: 'Bill not found.' });
-  await prisma.purchaseBill.delete({ where: { id: bill.id } });
-  logAudit(req, 'DELETE', 'purchase_bills', bill.id, { oldData: bill });
-  res.json({ message: 'Bill deleted.' });
+  // If this was the original of some duplicates, the earliest copy becomes the new original.
+  const promoted = await prisma.$transaction(async (tx) => {
+    const dups = await tx.purchaseBill.findMany({ where: { duplicateOfId: bill.id }, orderBy: { createdAt: 'asc' }, select: { id: true, refNumber: true } });
+    if (dups.length) {
+      const [first, ...rest] = dups;
+      await tx.purchaseBill.update({ where: { id: first.id }, data: { status: 'NEEDS_REVIEW', duplicateOfId: null } });
+      if (rest.length) await tx.purchaseBill.updateMany({ where: { id: { in: rest.map((d) => d.id) } }, data: { duplicateOfId: first.id } });
+    }
+    await tx.purchaseBill.delete({ where: { id: bill.id } });
+    return dups[0] || null;
+  }, TX_OPTIONS);
+  logAudit(req, 'DELETE', 'purchase_bills', bill.id, { oldData: bill, newData: promoted ? { promotedOriginal: promoted.refNumber } : undefined });
+  res.json({ message: promoted ? `Bill deleted. ${promoted.refNumber} is now the original.` : 'Bill deleted.', promoted });
 }));
 
 module.exports = router;

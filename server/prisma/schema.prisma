@@ -510,6 +510,13 @@ model PurchaseBill {
   verifiedAt     DateTime?
   verifiedById   String?
 
+  // Duplicate detection: normalised bill number, and a link to the original when flagged.
+  invoiceKey     String?
+  duplicateOfId  String?
+  duplicateOf    PurchaseBill?     @relation("BillDuplicates", fields: [duplicateOfId], references: [id], onDelete: SetNull)
+  duplicates     PurchaseBill[]    @relation("BillDuplicates")
+  notDuplicate   Boolean           @default(false)   // a person confirmed it is not a duplicate
+
   file           PurchaseBillFile?
   createdAt      DateTime          @default(now())
   updatedAt      DateTime          @updatedAt
@@ -518,6 +525,8 @@ model PurchaseBill {
   @@index([createdAt])
   @@index([invoiceDate])
   @@index([senderWaNumber])
+  @@index([invoiceKey])
+  @@index([duplicateOfId])
   @@map("purchase_bills")
 }
 
@@ -529,9 +538,11 @@ model PurchaseBillFile {
   fileName  String?
   mimeType  String
   size      Int
+  sha256    String?                         // fingerprint: catches the exact same file sent twice
   data      Bytes
   createdAt DateTime     @default(now())
 
+  @@index([sha256])
   @@map("purchase_bill_files")
 }
 
@@ -545,4 +556,5 @@ enum BillStatus {
   NEEDS_REVIEW
   VERIFIED
   FAILED
+  DUPLICATE
 }

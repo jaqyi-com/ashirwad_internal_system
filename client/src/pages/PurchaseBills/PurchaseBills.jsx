@@ -4,7 +4,7 @@ import { formatCurrency, formatDate, formatDateTime } from '../../utils/helpers'
 import { useAuthStore } from '../../store/authStore';
 import {
   Upload, Search, X, Receipt, SearchX, Eye, Trash2, RefreshCw, CheckCircle2, Download,
-  ExternalLink, MessageCircle, Globe, AlertTriangle, Plus, ZoomIn, ZoomOut, Loader2, Undo2, FileText,
+  ExternalLink, MessageCircle, Globe, AlertTriangle, Plus, ZoomIn, ZoomOut, Loader2, Undo2, FileText, Copy, ArrowUpRight,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import Drawer from '../../components/Common/Drawer';
@@ -18,12 +18,14 @@ const STATUS = {
   NEEDS_REVIEW: { label: 'Needs review', badge: 'badge-yellow' },
   VERIFIED:     { label: 'Verified',     badge: 'badge-green' },
   FAILED:       { label: 'Unreadable',   badge: 'badge-red' },
+  DUPLICATE:    { label: 'Duplicate',    badge: 'badge-orange' },
 };
-const TABS = ['', 'NEEDS_REVIEW', 'VERIFIED', 'FAILED'];
+const TABS = ['', 'NEEDS_REVIEW', 'VERIFIED', 'FAILED', 'DUPLICATE'];
 const STR_FIELDS = ['vendorName', 'vendorGstin', 'vendorPhone', 'vendorAddress', 'buyerName', 'buyerGstin', 'invoiceNumber', 'category', 'paymentMode', 'notes'];
 const NUM_FIELDS = ['subtotal', 'cgst', 'sgst', 'igst', 'taxAmount', 'discount', 'otherCharges', 'roundOff', 'totalAmount'];
 const num = (v) => (v === null || v === undefined || v === '' ? null : parseFloat(v));
 const fmtPhone = (n) => (n ? `+${String(n).replace(/^\+/, '')}` : '');
+const whoSent = (b) => (b.source === 'WEB' ? `uploaded by ${b.senderName || 'web'}` : `from ${b.senderName || fmtPhone(b.senderWaNumber)}`);
 
 function toForm(b) {
   const f = {};
@@ -93,7 +95,8 @@ export default function PurchaseBills() {
           const { data } = await api.post('/purchase-bills', fd);
           results.push({ file, bills: [data, ...(data.extraBills || [])] });
         } catch (err) {
-          results.push({ file, error: err.response?.data?.error || 'Upload failed' });
+          if (err.response?.status === 409) results.push({ file, duplicateOf: err.response.data.duplicateOf || [] });
+          else results.push({ file, error: err.response?.data?.error || 'Upload failed' });
         }
         done += 1;
         if (queue.length > 1) toast.loading(`Reading files… ${done}/${queue.length}`, { id: t });
@@ -106,13 +109,25 @@ export default function PurchaseBills() {
     const failedUploads = results.filter((r) => r.error);
     const unreadable = bills.filter((b) => b.status === 'FAILED').length;
     const split = results.filter((r) => (r.bills || []).length > 1);
-    if (!bills.length) { toast.error(failedUploads[0]?.error || 'Upload failed', { id: t }); return; }
+    const sameFile = results.filter((r) => r.duplicateOf);
+    const dupBills = bills.filter((b) => b.status === 'DUPLICATE');
+    if (!bills.length) {
+      if (sameFile.length) {
+        toast.error(sameFile.length === 1
+          ? `${sameFile[0].file.name} was already uploaded as ${sameFile[0].duplicateOf.map((b) => b.refNumber).join(', ')} — not saved again`
+          : `${sameFile.length} files were already uploaded — not saved again`, { id: t, duration: 7000 });
+      } else toast.error(failedUploads[0]?.error || 'Upload failed', { id: t });
+      return;
+    }
 
-    const parts = [`${bills.length} bill${bills.length === 1 ? '' : 's'} captured`];
+    const newCount = bills.length - dupBills.length;
+    const parts = [`${newCount} new bill${newCount === 1 ? '' : 's'} captured`];
+    if (dupBills.length) parts.push(`${dupBills.length} duplicate${dupBills.length === 1 ? '' : 's'} of earlier bills (not counted)`);
+    if (sameFile.length) parts.push(`${sameFile.length} file${sameFile.length === 1 ? ' was' : 's were'} already uploaded`);
     if (split.length) parts.push(`${split.map((r) => `${r.bills.length} in ${r.file.name}`).join(', ')}`);
     if (unreadable) parts.push(`${unreadable} unreadable`);
     if (failedUploads.length) parts.push(`${failedUploads.length} file${failedUploads.length === 1 ? '' : 's'} failed: ${failedUploads.map((r) => r.file.name).join(', ')}`);
-    toast[unreadable || failedUploads.length ? 'error' : 'success'](parts.join(' · '), { id: t, duration: 6000 });
+    toast[unreadable || failedUploads.length || dupBills.length || sameFile.length ? 'error' : 'success'](parts.join(' · '), { id: t, duration: 7000 });
     if (bills.length === 1) setOpenId(bills[0].id);
   };
 
@@ -145,7 +160,7 @@ export default function PurchaseBills() {
 
       <div className="stat-strip">
         <Stat label="This month" value={summary ? formatCurrency(summary.monthSpend) : '—'} sub={summary ? `${summary.monthCount} bill${summary.monthCount === 1 ? '' : 's'}` : ' '} />
-        <Stat label="Total captured" value={summary ? formatCurrency(summary.totalSpend) : '—'} sub={`${allCount - (counts.FAILED || 0)} readable bills`} />
+        <Stat label="Total captured" value={summary ? formatCurrency(summary.totalSpend) : '—'} sub={`${allCount - (counts.FAILED || 0) - (counts.DUPLICATE || 0)} bills${counts.DUPLICATE ? ` · ${counts.DUPLICATE} duplicate${counts.DUPLICATE === 1 ? '' : 's'} not counted` : ''}`} />
         <Stat label="Needs review" value={summary ? (counts.NEEDS_REVIEW || 0) : '—'} sub="Check the AI's reading" tone={counts.NEEDS_REVIEW ? 'warn' : undefined} />
         <Stat label="Unreadable" value={summary ? (counts.FAILED || 0) : '—'} sub="Fill in by hand or re-read" tone={counts.FAILED ? 'bad' : undefined} />
       </div>
@@ -201,11 +216,11 @@ export default function PurchaseBills() {
               </thead>
               <tbody>
                 {bills.map((b) => (
-                  <tr key={b.id} onClick={() => setOpenId(b.id)}>
+                  <tr key={b.id} onClick={() => setOpenId(b.id)} className={b.status === 'DUPLICATE' ? 'is-cancelled' : ''}>
                     <td>
                       <div className="pb-cell">
-                        <div className={`pb-icon ${b.status === 'FAILED' ? 'bad' : ''}`}>
-                          {b.status === 'PROCESSING' ? <Loader2 size={17} className="spin" /> : /pdf|word/.test(b.file?.mimeType || '') ? <FileText size={17} /> : <Receipt size={17} />}
+                        <div className={`pb-icon ${b.status === 'FAILED' ? 'bad' : b.status === 'DUPLICATE' ? 'dup' : ''}`}>
+                          {b.status === 'PROCESSING' ? <Loader2 size={17} className="spin" /> : b.status === 'DUPLICATE' ? <Copy size={17} /> : /pdf|word/.test(b.file?.mimeType || '') ? <FileText size={17} /> : <Receipt size={17} />}
                         </div>
                         <div style={{ minWidth: 0 }}>
                           <div className="ch-customer truncate">
@@ -214,6 +229,7 @@ export default function PurchaseBills() {
                           <div className="ch-sub">
                             <span className="mono">{b.refNumber}</span>
                             {b.invoiceNumber && <span className="hide-mobile">· #{b.invoiceNumber}</span>}
+                            {b.duplicateOf && <span className="pb-dup-of"><Copy size={11} /> of {b.duplicateOf.refNumber}</span>}
                             <span className={`badge ${STATUS[b.status].badge} hide-desktop ch-mobile-badge`}>{STATUS[b.status].label}</span>
                           </div>
                         </div>
@@ -250,7 +266,9 @@ export default function PurchaseBills() {
 
       {openId && (
         <BillDrawer
+          key={openId}
           id={openId}
+          onOpen={setOpenId}
           canDelete={canDelete}
           onClose={() => setOpenId(null)}
           onChanged={load}
@@ -274,7 +292,7 @@ function Stat({ label, value, sub, tone }) {
 
 // ─── Detail / review drawer ───────────────────────────────
 
-function BillDrawer({ id, canDelete, onClose, onChanged, onDelete }) {
+function BillDrawer({ id, canDelete, onClose, onChanged, onDelete, onOpen }) {
   const [bill, setBill]     = useState(null);
   const [form, setForm]     = useState(null);
   const [fileUrl, setFileUrl] = useState(null);
@@ -337,7 +355,9 @@ function BillDrawer({ id, canDelete, onClose, onChanged, onDelete }) {
       if (nextStatus) body.status = nextStatus;
       const { data } = await api.put(`/purchase-bills/${id}`, body);
       setBill(data); setForm(toForm(data));
-      toast.success(nextStatus === 'VERIFIED' ? `${data.refNumber} verified` : nextStatus === 'NEEDS_REVIEW' ? 'Moved back to review' : 'Changes saved');
+      toast.success(nextStatus === 'VERIFIED' ? `${data.refNumber} verified`
+        : nextStatus === 'NEEDS_REVIEW' ? (bill.status === 'DUPLICATE' ? `${data.refNumber} kept as a separate bill` : 'Moved back to review')
+        : 'Changes saved');
       onChanged();
     } catch (err) { toast.error(err.response?.data?.error || 'Could not save'); }
     finally { setBusy(''); }
@@ -362,6 +382,8 @@ function BillDrawer({ id, canDelete, onClose, onChanged, onDelete }) {
   const kind = isPdf ? 'PDF' : isDocx ? 'Word file' : 'image';
   const ext = isPdf ? 'pdf' : isDocx ? 'docx' : 'jpg';
   const verified = bill?.status === 'VERIFIED';
+  const isDup = bill?.status === 'DUPLICATE';
+  const openOther = (otherId) => { if (dirty && !confirm('Discard unsaved changes?')) return; onOpen(otherId); };
 
   return (
     <Drawer
@@ -383,11 +405,16 @@ function BillDrawer({ id, canDelete, onClose, onChanged, onDelete }) {
       footer={bill && (
         <>
           {canDelete && <button className="btn btn-ghost" style={{ color: 'var(--red-light)' }} onClick={() => onDelete(bill)} disabled={!!busy}><Trash2 size={15} /> <span className="hide-mobile">Delete</span></button>}
-          {!verified && <button className="btn btn-ghost" onClick={reread} disabled={!!busy || bill.status === 'PROCESSING'}>
+          {!verified && !isDup && <button className="btn btn-ghost" onClick={reread} disabled={!!busy || bill.status === 'PROCESSING'}>
             <RefreshCw size={15} className={busy === 'reread' ? 'spin' : ''} /> <span className="hide-mobile">Re-read with AI</span>
           </button>}
           <span className="spacer" />
-          {verified ? (
+          {isDup ? (
+            <>
+              <button className="btn btn-secondary" onClick={() => save()} disabled={!!busy || !dirty}>{busy === 'save' ? 'Saving…' : 'Save'}</button>
+              <button className="btn btn-primary" onClick={() => save('NEEDS_REVIEW')} disabled={!!busy}>{busy === 'NEEDS_REVIEW' ? 'Saving…' : 'Not a duplicate'}</button>
+            </>
+          ) : verified ? (
             <>
               <button className="btn btn-secondary" onClick={() => save('NEEDS_REVIEW')} disabled={!!busy}><Undo2 size={15} /> <span className="hide-mobile">Reopen</span></button>
               <button className="btn btn-primary" onClick={() => save()} disabled={!!busy || !dirty}>{busy === 'save' ? 'Saving…' : 'Save changes'}</button>
@@ -449,6 +476,29 @@ function BillDrawer({ id, canDelete, onClose, onChanged, onDelete }) {
             )}
             {verified && (
               <div className="alert pb-alert-ok"><CheckCircle2 size={16} /><div>Verified {bill.verifiedAt ? formatDateTime(bill.verifiedAt) : ''}</div></div>
+            )}
+            {isDup && bill.duplicateOf && (
+              <div className="alert pb-alert-dup">
+                <Copy size={16} />
+                <div style={{ flex: 1 }}>
+                  <strong>Duplicate — not counted in totals.</strong> Same bill as <DupRef b={bill.duplicateOf} onOpen={openOther} />, received {formatDateTime(bill.duplicateOf.createdAt)} {whoSent(bill.duplicateOf)}.
+                  <div className="pb-alert-sub">If this is actually a different bill, choose <b>Not a duplicate</b>. Otherwise you can delete it.</div>
+                </div>
+              </div>
+            )}
+            {!isDup && bill.duplicates?.length > 0 && (
+              <div className="alert pb-alert-info">
+                <Copy size={16} />
+                <div>Sent again {bill.duplicates.length} time{bill.duplicates.length === 1 ? '' : 's'}: {bill.duplicates.map((d, i) => (
+                  <span key={d.id}>{i > 0 && ', '}<DupRef b={d} onOpen={openOther} /> <span className="text-muted">({formatDate(d.createdAt)}, {whoSent(d)})</span></span>
+                ))}. Copies are kept but not counted.</div>
+              </div>
+            )}
+            {!isDup && bill.possibleMatches?.length > 0 && (
+              <div className="alert pb-alert-warn">
+                <AlertTriangle size={16} />
+                <div>Same bill number as {bill.possibleMatches.map((d, i) => <span key={d.id}>{i > 0 && ', '}<DupRef b={d} onOpen={openOther} /></span>)}{bill.notDuplicate ? ' — marked as not a duplicate.' : '. Check this isn\'t the same bill.'}</div>
+              </div>
             )}
 
             <section className="form-section">
@@ -551,5 +601,16 @@ function F({ label, value, onChange, className = '', mono, money, strong, type =
       <label className="form-label">{label}</label>
       {money ? <div className="input-affix"><span className="affix">₹</span>{input}</div> : input}
     </div>
+  );
+}
+
+function DupRef({ b, onOpen }) {
+  return (
+    <button type="button" className="pb-dup-ref" onClick={() => onOpen(b.id)} title={`Open ${b.refNumber}`}>
+      <span className="mono">{b.refNumber}</span>
+      {b.vendorName && <span> · {b.vendorName}</span>}
+      {b.totalAmount !== null && b.totalAmount !== undefined && <span> · {formatCurrency(b.totalAmount)}</span>}
+      <ArrowUpRight size={12} />
+    </button>
   );
 }

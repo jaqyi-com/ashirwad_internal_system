@@ -3,6 +3,7 @@
  * and save the structured fields. Bills are a standalone record — they never
  * touch stock, purchase orders or the inventory ledger.
  */
+const crypto = require('crypto');
 const { OpenAI } = require('openai');
 const mammoth = require('mammoth');
 const prisma = require('../config/prisma');
@@ -246,16 +247,71 @@ function friendlyError(err) {
 const partNote = (k, n) => `Bill ${k} of ${n} in the same file.`;
 const withPartNote = (notes, k, n) => [toStr(notes, 900), n > 1 ? partNote(k, n) : null].filter(Boolean).join('\n') || null;
 
+// ─── Duplicate detection ────────────────────────────────────────────────
+const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+/** "SBS/2026/0412", "sbs-2026-0412" and "SBS 2026 0412" all become "SBS20260412". */
+const invoiceKeyOf = (inv) => { const k = String(inv || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); return k.length >= 2 ? k : null; };
+const vendorKey = (name) => String(name || '').toLowerCase()
+  .replace(/\b(m\/s|ms|messrs|pvt|private|ltd|limited|llp|co|company|and|the|shree|shri|sri)\b/g, '')
+  .replace(/[^a-z0-9]/g, '');
+const amountsMatch = (a, b) => a !== null && a !== undefined && b !== null && b !== undefined && Math.abs(Number(a) - Number(b)) <= 1;
+function vendorsMatch(a, b) {
+  if (a.vendorGstin && b.vendorGstin) return a.vendorGstin === b.vendorGstin;
+  const va = vendorKey(a.vendorName); const vb = vendorKey(b.vendorName);
+  return va.length >= 4 && vb.length >= 4 && (va === vb || va.includes(vb) || vb.includes(va));
+}
+/** Same bill number → duplicate unless the GSTINs clearly differ; needs vendor or amount to agree. */
+function isSameBill(a, b) {
+  if (a.vendorGstin && b.vendorGstin && a.vendorGstin !== b.vendorGstin) return false;
+  return vendorsMatch(a, b) || amountsMatch(a.totalAmount, b.totalAmount);
+}
+
+const DUP_SELECT = { id: true, refNumber: true, vendorName: true, invoiceNumber: true, totalAmount: true, createdAt: true, senderName: true, senderWaNumber: true, source: true, status: true };
+
+/** Earliest existing bill this one duplicates, or null. Must run inside the dedupe lock. */
+async function findOriginal(tx, data, excludeId) {
+  let where;
+  if (data.invoiceKey) where = { invoiceKey: data.invoiceKey };
+  else if (data.totalAmount !== null && data.totalAmount !== undefined && data.invoiceDate) where = { totalAmount: data.totalAmount, invoiceDate: data.invoiceDate };
+  else return null;
+  const candidates = await tx.purchaseBill.findMany({
+    where: { ...where, ...(excludeId ? { id: { not: excludeId } } : {}), status: { notIn: ['DUPLICATE', 'PROCESSING', 'FAILED'] } },
+    orderBy: { createdAt: 'asc' },
+    select: { ...DUP_SELECT, vendorGstin: true },
+    take: 20,
+  });
+  return candidates.find((c) => (data.invoiceKey ? isSameBill(data, c) : vendorsMatch(data, c))) || null;
+}
+
+/**
+ * Save extracted data, flagging it as a duplicate of an earlier bill when it matches one.
+ * Serialised per bill number with an advisory lock so two copies arriving at once can't both pass.
+ */
+async function saveWithDupCheck(data, { excludeId, notDuplicate }, write) {
+  const lockKey = data.invoiceKey || (data.totalAmount !== null && data.totalAmount !== undefined && data.invoiceDate ? `${data.totalAmount}|${new Date(data.invoiceDate).toISOString().slice(0, 10)}` : null);
+  return prisma.$transaction(async (tx) => {
+    if (lockKey) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'billdup:' + lockKey}))`;
+    const original = notDuplicate || data.isBillFalse ? null : await findOriginal(tx, data, excludeId);
+    const { isBillFalse, ...clean } = data;
+    const final = original
+      ? { ...clean, status: 'DUPLICATE', duplicateOfId: original.id }
+      : { ...clean, duplicateOfId: null };
+    return write(tx, final);
+  }, TX_OPTIONS);
+}
+
 /** Columns to save for one extracted bill. */
 function billData(b, { model, part, count }) {
   const data = mapExtraction(b);
   return {
     ...data,
     items: data.items,
+    invoiceKey: invoiceKeyOf(data.invoiceNumber),
     extractedData: { ...b, _part: part, _count: count },
     aiModel: model,
     status: 'NEEDS_REVIEW',
     errorMessage: b.isBill === false ? 'This does not look like a bill. Check the image.' : null,
+    isBillFalse: b.isBill === false,
   };
 }
 
@@ -264,41 +320,45 @@ function billData(b, { model, part, count }) {
  * When the file holds several bills and `split` is on, extra bills are created as their
  * own records (with a copy of the file) and returned on `result.extraBills`.
  * Re-reading (`split: false`) only refreshes this record, keeping its position in the file.
+ * Bills matching an earlier one are saved with status DUPLICATE and `duplicateOf` filled in.
  */
 async function processBill(billId, { split = true } = {}) {
   const bill = await prisma.purchaseBill.findUnique({ where: { id: billId }, include: { file: true } });
   if (!bill?.file) return bill;
+  const include = { duplicateOf: { select: DUP_SELECT } };
   try {
     const { bills, model } = await runExtraction(Buffer.from(bill.file.data), bill.file.mimeType, bill.file.fileName);
     const count = bills.length;
+    const opts = { excludeId: billId, notDuplicate: bill.notDuplicate };
 
     if (!split) {
       const part = Math.min(Number(bill.extractedData?._part) || 0, count - 1);
-      return await prisma.purchaseBill.update({ where: { id: billId }, data: billData(bills[part], { model, part, count }) });
+      return await saveWithDupCheck(billData(bills[part], { model, part, count }), opts,
+        (tx, data) => tx.purchaseBill.update({ where: { id: billId }, data, include }));
     }
 
-    const primary = await prisma.purchaseBill.update({
-      where: { id: billId },
-      data: { ...billData(bills[0], { model, part: 0, count }), notes: withPartNote(bill.notes, 1, count) },
-    });
+    const primary = await saveWithDupCheck(
+      { ...billData(bills[0], { model, part: 0, count }), notes: withPartNote(bill.notes, 1, count) }, opts,
+      (tx, data) => tx.purchaseBill.update({ where: { id: billId }, data, include }),
+    );
     const extraBills = [];
     for (let i = 1; i < count; i++) {
       try {
-        extraBills.push(await withDocNumberRetry(() => prisma.$transaction(async (tx) => {
-          const refNumber = await nextDocNumber(tx, 'purchaseBill', 'refNumber', 'PB');
-          return tx.purchaseBill.create({
+        extraBills.push(await withDocNumberRetry(() => saveWithDupCheck(
+          { ...billData(bills[i], { model, part: i, count }), notes: withPartNote(bill.notes, i + 1, count) }, {},
+          async (tx, data) => tx.purchaseBill.create({
             data: {
-              refNumber,
+              refNumber: await nextDocNumber(tx, 'purchaseBill', 'refNumber', 'PB'),
               source: bill.source,
               senderWaNumber: bill.senderWaNumber,
               senderName: bill.senderName,
               uploadedById: bill.uploadedById,
-              ...billData(bills[i], { model, part: i, count }),
-              notes: withPartNote(bill.notes, i + 1, count),
-              file: { create: { fileName: bill.file.fileName, mimeType: bill.file.mimeType, size: bill.file.size, data: bill.file.data } },
+              ...data,
+              file: { create: { fileName: bill.file.fileName, mimeType: bill.file.mimeType, size: bill.file.size, sha256: bill.file.sha256, data: bill.file.data } },
             },
-          });
-        }, TX_OPTIONS)));
+            include,
+          }),
+        )));
       } catch (e) {
         console.error(`[bills] could not save bill ${i + 1}/${count} from ${bill.refNumber}:`, e.message);
       }
@@ -317,10 +377,22 @@ async function processBill(billId, { split = true } = {}) {
  * Store the original file as a new bill (status PROCESSING), then read it.
  * Returns the first bill after extraction (or failure); any further bills found
  * in the same file are on `.extraBills`.
+ *
+ * If this exact file was received before, nothing new is stored and the result is
+ * `{ duplicateFile: true, originals: [...] }` — unless the earlier copy couldn't be
+ * read, in which case that bill is simply read again.
  */
 async function createBill({ buffer, mimeType, fileName, source, waMessageId, senderWaNumber, senderName, uploadedById, notes }) {
   const mime = normalizeMime(mimeType, fileName);
-  const bill = await withDocNumberRetry(() => prisma.$transaction(async (tx) => {
+  const hash = sha256(buffer);
+  const created = await withDocNumberRetry(() => prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'billfile:' + hash}))`;
+    const same = await tx.purchaseBillFile.findMany({
+      where: { sha256: hash },
+      select: { bill: { select: { ...DUP_SELECT, extractedData: true } } },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (same.length) return { duplicateFile: true, originals: same.map((f) => f.bill) };
     const refNumber = await nextDocNumber(tx, 'purchaseBill', 'refNumber', 'PB');
     return tx.purchaseBill.create({
       data: {
@@ -332,11 +404,29 @@ async function createBill({ buffer, mimeType, fileName, source, waMessageId, sen
         senderName: toStr(senderName, 120),
         uploadedById: uploadedById || null,
         notes: toStr(notes, 1000),
-        file: { create: { fileName: toStr(fileName, 200), mimeType: mime, size: buffer.length, data: buffer } },
+        file: { create: { fileName: toStr(fileName, 200), mimeType: mime, size: buffer.length, sha256: hash, data: buffer } },
       },
     });
   }, TX_OPTIONS));
-  return processBill(bill.id);
+
+  if (created.duplicateFile) {
+    const failed = created.originals.find((b) => b.status === 'FAILED');
+    if (failed && created.originals.length === 1) return Object.assign(await processBill(failed.id), { retriedFailed: true });
+    return created;
+  }
+  return processBill(created.id);
+}
+
+/** One-off: fill fingerprints / bill-number keys for bills saved before duplicate tracking existed. */
+async function backfillDedupe() {
+  const files = await prisma.purchaseBillFile.findMany({ where: { sha256: null }, select: { id: true } });
+  for (const { id } of files) {
+    const f = await prisma.purchaseBillFile.findUnique({ where: { id }, select: { data: true } });
+    await prisma.purchaseBillFile.update({ where: { id }, data: { sha256: sha256(Buffer.from(f.data)) } });
+  }
+  const bills = await prisma.purchaseBill.findMany({ where: { invoiceKey: null, invoiceNumber: { not: null } }, select: { id: true, invoiceNumber: true } });
+  for (const b of bills) await prisma.purchaseBill.update({ where: { id: b.id }, data: { invoiceKey: invoiceKeyOf(b.invoiceNumber) } });
+  return { files: files.length, bills: bills.length };
 }
 
 const inr = (n) => (n === null || n === undefined ? null
@@ -344,8 +434,20 @@ const inr = (n) => (n === null || n === undefined ? null
 
 const fmtDate = (d) => new Date(d).toLocaleDateString('en-IN', { timeZone: 'UTC', day: '2-digit', month: 'short', year: 'numeric' });
 
+const fmtDateTime = (d) => new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+const who = (b) => b.senderName || (b.senderWaNumber ? `+${b.senderWaNumber}` : null);
+const dupLine = (o) => `*${o.refNumber}*${o.vendorName ? ` (${o.vendorName}${o.totalAmount !== null && o.totalAmount !== undefined ? `, ${inr(o.totalAmount)}` : ''})` : ''}, received ${fmtDateTime(o.createdAt)}${who(o) ? ` from ${who(o)}` : ''}`;
+
+/** Reply when the exact same file was sent before (nothing new saved). */
+function duplicateFileMessage(result) {
+  const o = result.originals;
+  if (o.length === 1) return `⚠️ *Already received.* You sent this exact file before — it's bill ${dupLine(o[0])}.\n\nI haven't saved it again.`;
+  return `⚠️ *Already received.* You sent this exact file before. It contained ${o.length} bills:\n${o.map((b, i) => `${i + 1}. ${dupLine(b)}`).join('\n')}\n\nI haven't saved it again.`;
+}
+
 /** Short WhatsApp reply summarising what was captured from one file. */
 function whatsappSummary(result) {
+  if (result.duplicateFile) return duplicateFileMessage(result);
   if (result.status === 'FAILED') {
     return `📄 Bill saved as *${result.refNumber}*, but I couldn't read the details automatically.\n\n${result.errorMessage ? `${result.errorMessage}\n\n` : ''}The original file is stored — the team can fill in the details from the web app. You can also try sending a clearer, well-lit photo.`;
   }
@@ -353,15 +455,19 @@ function whatsappSummary(result) {
   if (all.length > 1) {
     const lines = [`✅ Found *${all.length} bills* in this file:`, ''];
     all.forEach((b, i) => {
-      lines.push(`${i + 1}. *${b.refNumber}* — ${b.vendorName || 'Unknown vendor'}${b.totalAmount !== null && b.totalAmount !== undefined ? ` — ${inr(b.totalAmount)}` : ''}${b.invoiceDate ? ` (${fmtDate(b.invoiceDate)})` : ''}`);
+      lines.push(`${i + 1}. *${b.refNumber}* — ${b.vendorName || 'Unknown vendor'}${b.totalAmount !== null && b.totalAmount !== undefined ? ` — ${inr(b.totalAmount)}` : ''}${b.invoiceDate ? ` (${fmtDate(b.invoiceDate)})` : ''}${b.status === 'DUPLICATE' && b.duplicateOf ? `\n   ⚠️ Duplicate of *${b.duplicateOf.refNumber}* — not counted` : ''}`);
     });
-    const sum = all.reduce((a, b) => a + (Number(b.totalAmount) || 0), 0);
-    if (sum) lines.push('', `*Total:* ${inr(sum)}`);
+    const counted = all.filter((b) => b.status !== 'DUPLICATE');
+    const sum = counted.reduce((a, b) => a + (Number(b.totalAmount) || 0), 0);
+    if (sum) lines.push('', `*Total (new bills):* ${inr(sum)}`);
     lines.push('', 'Details will be reviewed in the Ashirwad IMS.');
     return lines.join('\n');
   }
   const bill = result;
-  const lines = [`✅ Bill saved as *${bill.refNumber}*`, ''];
+  if (bill.status === 'DUPLICATE' && bill.duplicateOf) {
+    return `⚠️ *Duplicate bill.* This is the same bill as ${dupLine(bill.duplicateOf)}.\n\nI've noted it as *${bill.refNumber}* (marked duplicate), and it *won't be counted* again. If it really is a different bill, the team can mark it as "not a duplicate" in the web app.`;
+  }
+  const lines = [result.retriedFailed ? `✅ Read it this time — bill *${bill.refNumber}*` : `✅ Bill saved as *${bill.refNumber}*`, ''];
   if (bill.vendorName) lines.push(`*Vendor:* ${bill.vendorName}`);
   if (bill.invoiceNumber) lines.push(`*Bill no:* ${bill.invoiceNumber}`);
   if (bill.invoiceDate) lines.push(`*Date:* ${fmtDate(bill.invoiceDate)}`);
@@ -374,4 +480,4 @@ function whatsappSummary(result) {
   return lines.join('\n');
 }
 
-module.exports = { createBill, processBill, whatsappSummary, mapExtraction, normalizeMime, MAX_FILE_BYTES, SUPPORTED_MIME, DOCX_MIME, MODEL };
+module.exports = { createBill, processBill, whatsappSummary, mapExtraction, normalizeMime, invoiceKeyOf, backfillDedupe, DUP_SELECT, MAX_FILE_BYTES, SUPPORTED_MIME, DOCX_MIME, MODEL };
