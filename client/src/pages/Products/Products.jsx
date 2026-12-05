@@ -20,7 +20,7 @@ export default function Products() {
   const [products, setProducts]       = useState([]);
   const [total, setTotal]             = useState(0);
   const [loading, setLoading]         = useState(true);
-  const [search, setSearch]           = useState('');
+  const [search, setSearch]           = useState(() => new URLSearchParams(window.location.search).get('search') || '');
   const [categories, setCategories]   = useState([]);
   const [suppliers, setSuppliers]     = useState([]);
   const [coatings, setCoatings]       = useState([]);
@@ -216,7 +216,7 @@ export default function Products() {
   const handleDelete = async (id) => {
     if (!confirm('Delete this product?')) return;
     try { await api.delete(`/products/${id}`); toast.success('Product deleted'); load(); }
-    catch { toast.error('Error deleting product'); }
+    catch (err) { toast.error(err.response?.data?.error || 'Error deleting product'); }
   };
 
   // ─── Render ───────────────────────────────────
@@ -265,7 +265,7 @@ export default function Products() {
               <tr>
                 <th>Product</th>
                 <th className="hide-mobile">Part No.</th>
-                <th className="hide-mobile">HSN Code</th>
+                <th className="hide-mobile hide-narrow">HSN Code</th>
                 <th className="hide-mobile">Category</th>
                 <th className="hide-tablet">Supplier</th>
                 <th className="hide-tablet">Location</th>
@@ -304,9 +304,9 @@ export default function Products() {
                       </div>
                     </td>
                     <td className="hide-mobile">
-                      {p.partNumber ? <div style={{ fontSize: '12px' }}>{p.partNumber}</div> : '—'}
+                      {p.partNumber ? <div className="mono" style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>{p.partNumber}</div> : '—'}
                     </td>
-                    <td className="hide-mobile">
+                    <td className="hide-mobile hide-narrow">
                       {p.hsnCode ? <div style={{ fontSize: '12px' }}>{p.hsnCode}</div> : '—'}
                     </td>
                     <td className="hide-mobile">

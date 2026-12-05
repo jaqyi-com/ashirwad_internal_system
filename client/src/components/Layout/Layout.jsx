@@ -1,68 +1,94 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { AnimatePresence } from 'framer-motion';
 import Sidebar from './Sidebar';
 import Header from './Header';
 import MobileBottomNav from './MobileBottomNav';
+import CommandPalette from './CommandPalette';
 import AIChatbot from '../Chatbot/AIChatbot';
-import { Outlet, useLocation } from 'react-router-dom';
-import { useState } from 'react';
-import { Menu } from 'lucide-react';
-import { AnimatePresence } from 'framer-motion';
+import { useAuthStore } from '../../store/authStore';
+import { findPage } from './navConfig';
 
-const PAGE_TITLES = {
-  '/': { title: 'Dashboard', subtitle: 'Ashirwad Enterprises Inventory Overview' },
-  '/products': { title: 'Products', subtitle: 'Manage your product catalog' },
-  '/categories': { title: 'Categories', subtitle: 'Organize products by category' },
-  '/suppliers': { title: 'Suppliers', subtitle: 'Manage suppliers and vendors' },
-  '/customers': { title: 'Customers', subtitle: 'Manage customer accounts' },
-  '/purchases': { title: 'Purchase Orders', subtitle: 'Track purchases and goods receiving' },
-  '/sales': { title: 'Sales Orders', subtitle: 'Track sales and revenue' },
-  '/inventory': { title: 'Stock Movements', subtitle: 'Complete inventory audit trail' },
-  '/adjustments': { title: 'Stock Adjustments', subtitle: 'Correct stock discrepancies' },
-  '/low-stock': { title: 'Low Stock Alerts', subtitle: 'Products that need restocking' },
-  '/reports': { title: 'Reports', subtitle: 'Analytics and business insights' },
-  '/users': { title: 'User Management', subtitle: 'Manage team access and roles' },
-  '/audit': { title: 'Audit Logs', subtitle: 'System activity and change history' },
-  '/complaints': { title: 'Complaints', subtitle: 'Manage customer support tickets' },
-  '/settings': { title: 'Settings', subtitle: 'Configure your system' },
-  '/attendance': { title: 'Attendance', subtitle: 'Live punch feed for today' },
-  '/attendance/report': { title: 'Attendance Report', subtitle: 'Date-range attendance analysis' },
-  '/attendance/employees': { title: 'Employees', subtitle: 'Employees registered on biometric device' },
-  '/attendance/devices': { title: 'Device Settings', subtitle: 'Manage CP Plus attendance devices' },
-};
+// Pages that render their own title block (page-header) or a custom hero.
+const SELF_TITLED = new Set([
+  '/', '/download', '/settings', '/audit', '/customers', '/purchases', '/suppliers', '/low-stock',
+  '/inventory', '/adjustments', '/categories', '/reports', '/users', '/challans',
+]);
 
 export default function Layout() {
-  const { pathname } = useLocation();
-  const page = PAGE_TITLES[pathname] || { title: 'Ashirwad IMS', subtitle: '' };
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const { pathname, search } = useLocation();
+  const navigate = useNavigate();
+  const { logout } = useAuthStore();
+  const page = findPage(pathname) || { label: 'Ashirwad IMS', section: '' };
 
-  const closeSidebar = () => setSidebarOpen(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('sb-collapsed') === '1');
+
+  const toggleCollapse = () => {
+    setCollapsed((c) => { localStorage.setItem('sb-collapsed', c ? '0' : '1'); return !c; });
+  };
+
+  const handleLogout = useCallback(async () => {
+    await logout();
+    navigate('/login');
+  }, [logout, navigate]);
+
+  // Global ⌘K / Ctrl+K
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((o) => !o);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Keep the browser tab title in sync
+  useEffect(() => {
+    document.title = `${page.label} · Ashirwad IMS`;
+  }, [page.label]);
 
   return (
-    <div className="layout app-layout">
-      {/* Mobile hamburger — only visible on mobile, opens full sidebar */}
-      <button className="sidebar-mobile-toggle" onClick={() => setSidebarOpen(o => !o)}>
-        <Menu size={20} />
-      </button>
+    <div className="layout">
+      <div className={`sidebar-overlay ${mobileOpen ? 'mobile-open' : ''}`} onClick={() => setMobileOpen(false)} />
 
-      {/* Overlay (mobile) */}
-      <div className={`sidebar-overlay ${sidebarOpen ? 'mobile-open' : ''}`} onClick={closeSidebar} />
+      <Sidebar
+        mobileOpen={mobileOpen}
+        onClose={() => setMobileOpen(false)}
+        collapsed={collapsed}
+        onToggleCollapse={toggleCollapse}
+        onOpenSearch={() => { setMobileOpen(false); setPaletteOpen(true); }}
+        onLogout={handleLogout}
+      />
 
-      <Sidebar mobileOpen={sidebarOpen} onClose={closeSidebar} />
       <div className="main-content">
-        <Header title={page.title} subtitle={page.subtitle} />
-        <div className="page-content">
-          <AnimatePresence mode="wait">
-            <Outlet key={pathname} />
-          </AnimatePresence>
-        </div>
+        <Header
+          page={page}
+          onOpenMenu={() => setMobileOpen(true)}
+          onOpenSearch={() => setPaletteOpen(true)}
+          onLogout={handleLogout}
+        />
+        <main className="page-content">
+          <div className="page-inner">
+            {!SELF_TITLED.has(pathname) && page.subtitle && (
+              <div className="page-intro">
+                <h1>{page.label}</h1>
+                <p>{page.subtitle}</p>
+              </div>
+            )}
+            <AnimatePresence mode="wait">
+              <Outlet key={pathname + search} />
+            </AnimatePresence>
+          </div>
+        </main>
       </div>
 
-      {/* Bottom navigation — mobile only */}
-      <MobileBottomNav />
-
-      {/* Floating AI Chatbot Assistant */}
+      <MobileBottomNav onMore={() => setMobileOpen(true)} />
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onLogout={handleLogout} />
       <AIChatbot />
     </div>
   );
 }
-
-

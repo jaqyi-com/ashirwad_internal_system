@@ -1,9 +1,9 @@
 import { motion } from 'framer-motion';
 
 const animations = {
-  initial: { opacity: 0, y: 15 },
+  initial: { opacity: 0, y: 6 },
   animate: { opacity: 1, y: 0 },
-  exit: { opacity: 0, y: -15 },
+  exit: { opacity: 0 },
 };
 
 export default function AnimatedPage({ children, className = '' }) {
@@ -13,7 +13,7 @@ export default function AnimatedPage({ children, className = '' }) {
       initial="initial"
       animate="animate"
       exit="exit"
-      transition={{ duration: 0.3, ease: 'easeOut' }}
+      transition={{ duration: 0.18, ease: 'easeOut' }}
       className={`w-full h-full ${className}`}
     >
       {children}

@@ -1,217 +1,224 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import api from '../../utils/api';
+import { useAuthStore } from '../../store/authStore';
 import { formatCurrency, formatNumber, formatDateTime, TRANSACTION_TYPE_LABELS } from '../../utils/helpers';
 import {
-  Package, TrendingUp, AlertTriangle, ShoppingCart, DollarSign,
-  ArrowUpRight, ArrowDownRight, RefreshCw, Layers, XCircle,
+  Package, TrendingUp, AlertTriangle, ShoppingCart, Wallet, RefreshCw, PackageX,
+  ClipboardClock, ArrowRight, Plus, FileSpreadsheet, ArrowUpRight, ArrowDownLeft, History,
 } from 'lucide-react';
-import {
-  AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
-} from 'recharts';
-import { motion } from 'framer-motion';
+import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import AnimatedPage from '../../components/Common/AnimatedPage';
+import './Dashboard.css';
 
-const CustomTooltip = ({ active, payload, label }) => {
+const SERIES = [
+  { key: 'sales', name: 'Sales', color: 'var(--chart-1)' },
+  { key: 'purchases', name: 'Purchases', color: 'var(--chart-2)' },
+];
+
+const wholeINR = (v) => formatCurrency(Math.round(v || 0));
+
+const compactINR = (v) =>
+  '₹' + new Intl.NumberFormat('en-IN', { notation: 'compact', maximumFractionDigits: 1 }).format(v || 0);
+
+const greeting = () => {
+  const h = new Date().getHours();
+  return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+};
+
+function ChartTooltip({ active, payload, label }) {
   if (!active || !payload?.length) return null;
   return (
-    <div style={{
-      background: 'var(--bg-card)', border: '1px solid var(--border-light)',
-      borderRadius: '10px', padding: '12px 16px', fontSize: '13px',
-    }}>
-      <div style={{ fontWeight: 600, marginBottom: 8, color: 'var(--text-secondary)' }}>{label}</div>
+    <div className="dash-tooltip">
+      <div className="dash-tooltip-label">{label}</div>
       {payload.map((p) => (
-        <div key={p.name} style={{ color: p.color, marginBottom: 4 }}>
-          {p.name}: {formatCurrency(p.value)}
+        <div key={p.dataKey} className="dash-tooltip-row">
+          <span className="dash-swatch" style={{ background: p.color }} />
+          <span className="dash-tooltip-name">{p.name}</span>
+          <span className="dash-tooltip-value">{formatCurrency(p.value)}</span>
         </div>
       ))}
     </div>
   );
-};
+}
 
 export default function Dashboard() {
+  const { user } = useAuthStore();
+  const navigate = useNavigate();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
 
-  const load = async () => {
-    setLoading(true);
+  const load = useCallback(async () => {
+    setError(false);
     try {
       const { data: d } = await api.get('/dashboard');
       setData(d);
-    } catch (e) {
-      console.error(e);
+    } catch {
+      setError(true);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); }, [load]);
 
   if (loading) return <DashboardSkeleton />;
+  if (error || !data) {
+    return (
+      <div className="card empty-state">
+        <AlertTriangle size={32} />
+        <h3>Couldn’t load the dashboard</h3>
+        <p>Check your connection and try again.</p>
+        <button className="btn btn-secondary" onClick={() => { setLoading(true); load(); }}><RefreshCw size={15} /> Retry</button>
+      </div>
+    );
+  }
 
   const { stats, recentTransactions, topProducts, weeklyData } = data;
+  const weekSales = weeklyData.reduce((s, d) => s + d.sales, 0);
+  const weekPurchases = weeklyData.reduce((s, d) => s + d.purchases, 0);
+  const maxStock = Math.max(1, ...topProducts.map((p) => p.currentStock));
+  const today = new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
-  const statCards = [
-    {
-      label: 'Total Products',
-      value: formatNumber(stats.totalProducts),
-      icon: Package,
-      color: 'var(--accent)',
-      bg: 'var(--accent-glow)',
-    },
-    {
-      label: 'Total Stock Units',
-      value: formatNumber(stats.totalStock),
-      icon: Layers,
-      color: 'var(--blue)',
-      bg: 'rgba(59,130,246,0.12)',
-    },
-    {
-      label: 'Inventory Value',
-      value: formatCurrency(stats.inventoryValue),
-      icon: DollarSign,
-      color: 'var(--green)',
-      bg: 'rgba(16,185,129,0.12)',
-    },
-    {
-      label: 'Low Stock Products',
-      value: formatNumber(stats.lowStock),
-      icon: AlertTriangle,
-      color: 'var(--yellow)',
-      bg: 'rgba(245,158,11,0.12)',
-    },
-    {
-      label: "Today's Sales",
-      value: formatCurrency(stats.todaySales.amount),
-      sub: `${stats.todaySales.count} orders`,
-      icon: TrendingUp,
-      color: 'var(--green)',
-      bg: 'rgba(16,185,129,0.12)',
-    },
-    {
-      label: "Today's Purchases",
-      value: formatCurrency(stats.todayPurchases.amount),
-      sub: `${stats.todayPurchases.count} orders`,
-      icon: ShoppingCart,
-      color: 'var(--purple)',
-      bg: 'rgba(139,92,246,0.12)',
-    },
-    {
-      label: 'Out of Stock',
-      value: formatNumber(stats.outOfStock),
-      icon: XCircle,
-      color: 'var(--red)',
-      bg: 'rgba(239,68,68,0.12)',
-    },
-    {
-      label: 'Pending POs',
-      value: formatNumber(stats.pendingOrders),
-      icon: RefreshCw,
-      color: 'var(--orange)',
-      bg: 'rgba(249,115,22,0.12)',
-    },
+  const kpis = [
+    { label: 'Inventory value', value: wholeINR(stats.inventoryValue), sub: `${formatNumber(stats.totalStock)} units on hand`, icon: Wallet, tone: 'indigo' },
+    { label: "Today's sales", value: wholeINR(stats.todaySales.amount), sub: `${stats.todaySales.count} order${stats.todaySales.count === 1 ? '' : 's'} today`, icon: TrendingUp, tone: 'green' },
+    { label: "Today's purchases", value: wholeINR(stats.todayPurchases.amount), sub: `${stats.todayPurchases.count} PO${stats.todayPurchases.count === 1 ? '' : 's'} raised today`, icon: ShoppingCart, tone: 'blue' },
+    { label: 'Active products', value: formatNumber(stats.totalProducts), sub: 'In your catalog', icon: Package, tone: 'violet' },
+  ];
+
+  const attention = [
+    { label: 'Low stock', value: stats.lowStock, hint: 'At or below minimum', icon: AlertTriangle, tone: 'warning', to: '/low-stock' },
+    { label: 'Out of stock', value: stats.outOfStock, hint: 'Zero units left', icon: PackageX, tone: 'critical', to: '/low-stock' },
+    { label: 'Pending POs', value: stats.pendingOrders, hint: 'Awaiting delivery', icon: ClipboardClock, tone: 'info', to: '/purchases' },
   ];
 
   return (
     <AnimatedPage>
-      {/* Stat Grid */}
-      <motion.div
-        className="grid-stat"
-        style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}
-        initial="hidden"
-        animate="show"
-        variants={{
-          hidden: { opacity: 0 },
-          show: { opacity: 1, transition: { staggerChildren: 0.05 } },
-        }}
-      >
-        {statCards.map((s, i) => (
-          <motion.div
-            key={i}
-            className="stat-card"
-            variants={{
-              hidden: { opacity: 0, scale: 0.95, y: 15 },
-              show: { opacity: 1, scale: 1, y: 0 },
-            }}
-            whileHover={{ scale: 1.02, y: -2 }}
-            whileTap={{ scale: 0.98 }}
-            transition={{ type: 'spring', stiffness: 400, damping: 25 }}
-          >
-            <div>
-              <div className="stat-card-value">{s.value}</div>
-              <div className="stat-card-label">{s.label}</div>
-              {s.sub && <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: 2 }}>{s.sub}</div>}
-            </div>
-            <div className="stat-card-icon" style={{ background: s.bg }}>
-              <s.icon size={22} style={{ color: s.color }} />
-            </div>
-          </motion.div>
-        ))}
-      </motion.div>
+      {/* Greeting */}
+      <div className="dash-hero">
+        <div>
+          <div className="dash-date">{today}</div>
+          <h1 className="dash-title">{greeting()}, {user?.name?.split(' ')[0] || 'there'}</h1>
+          <p className="dash-sub">Here’s what’s happening at Ashirwad Enterprises today.</p>
+        </div>
+        <div className="dash-actions">
+          <button className="btn btn-secondary" onClick={() => { setLoading(true); load(); }} title="Refresh">
+            <RefreshCw size={15} /> <span className="hide-mobile">Refresh</span>
+          </button>
+          <button className="btn btn-secondary" onClick={() => navigate('/purchases')}>
+            <ShoppingCart size={15} /> New PO
+          </button>
+          <button className="btn btn-primary" onClick={() => navigate('/challans')}>
+            <Plus size={16} /> New Challan
+          </button>
+        </div>
+      </div>
 
-      {/* Charts Row */}
-      <div className="grid-2" style={{ marginBottom: '24px' }}>
-        {/* Area chart */}
+      {/* KPIs */}
+      <div className="dash-kpis">
+        {kpis.map((k) => (
+          <div key={k.label} className={`dash-kpi tone-${k.tone}`}>
+            <div className="dash-kpi-top">
+              <span className="dash-kpi-label">{k.label}</span>
+              <span className="dash-kpi-icon"><k.icon size={17} /></span>
+            </div>
+            <div className="dash-kpi-value">{k.value}</div>
+            <div className="dash-kpi-sub">{k.sub}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* Needs attention */}
+      <div className="dash-attention">
+        {attention.map((a) => (
+          <Link key={a.label} to={a.to} className={`dash-alert status-${a.tone} ${a.value === 0 ? 'is-clear' : ''}`}>
+            <span className="dash-alert-icon"><a.icon size={18} /></span>
+            <span className="dash-alert-body">
+              <span className="dash-alert-value">{formatNumber(a.value)}</span>
+              <span className="dash-alert-label">{a.label}</span>
+              <span className="dash-alert-hint">{a.value === 0 ? 'All clear' : a.hint}</span>
+            </span>
+            <ArrowRight size={16} className="dash-alert-arrow" />
+          </Link>
+        ))}
+      </div>
+
+      {/* Chart + top products */}
+      <div className="dash-main">
         <div className="card">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px' }}>
+          <div className="card-header">
             <div>
-              <div style={{ fontWeight: 700, fontSize: '15px' }}>Sales vs Purchases</div>
-              <div className="text-muted text-sm">Last 7 days</div>
+              <div className="card-title">Sales vs purchases</div>
+              <div className="card-subtitle">Last 7 days</div>
+            </div>
+            <div className="dash-legend" role="list" aria-label="Legend">
+              {SERIES.map((s) => (
+                <div key={s.key} className="dash-legend-item" role="listitem">
+                  <span className="dash-swatch" style={{ background: s.color }} />
+                  <span className="dash-legend-name">{s.name}</span>
+                  <span className="dash-legend-value">{wholeINR(s.key === 'sales' ? weekSales : weekPurchases)}</span>
+                </div>
+              ))}
             </div>
           </div>
-          <div className="chart-container">
+          <div className="chart-container" role="img" aria-label={`Sales ${formatCurrency(weekSales)} and purchases ${formatCurrency(weekPurchases)} over the last 7 days`}>
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={weeklyData}>
+              <AreaChart data={weeklyData} margin={{ top: 8, right: 8, left: -8, bottom: 0 }}>
                 <defs>
-                  <linearGradient id="sales" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.3} />
-                    <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
-                  </linearGradient>
-                  <linearGradient id="purchases" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#6366f1" stopOpacity={0.3} />
-                    <stop offset="95%" stopColor="#6366f1" stopOpacity={0} />
-                  </linearGradient>
+                  {SERIES.map((s) => (
+                    <linearGradient key={s.key} id={`fill-${s.key}`} x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={s.color} stopOpacity={0.18} />
+                      <stop offset="100%" stopColor={s.color} stopOpacity={0} />
+                    </linearGradient>
+                  ))}
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-                <XAxis dataKey="date" tick={{ fill: 'var(--text-secondary)', fontSize: 11 }} axisLine={false} tickLine={false} />
-                <YAxis tick={{ fill: 'var(--text-secondary)', fontSize: 11 }} axisLine={false} tickLine={false} tickFormatter={(v) => `₹${v >= 1000 ? (v / 1000).toFixed(0) + 'K' : v}`} />
-                <Tooltip content={<CustomTooltip />} />
-                <Legend wrapperStyle={{ fontSize: '12px' }} />
-                <Area type="monotone" dataKey="sales" name="Sales" stroke="#10b981" strokeWidth={2} fill="url(#sales)" />
-                <Area type="monotone" dataKey="purchases" name="Purchases" stroke="#6366f1" strokeWidth={2} fill="url(#purchases)" />
+                <CartesianGrid vertical={false} stroke="var(--border)" />
+                <XAxis dataKey="date" tick={{ fill: 'var(--text-muted)', fontSize: 11.5 }} axisLine={false} tickLine={false} dy={6} />
+                <YAxis tick={{ fill: 'var(--text-muted)', fontSize: 11.5 }} axisLine={false} tickLine={false} tickFormatter={compactINR} width={56} />
+                <Tooltip content={<ChartTooltip />} cursor={{ stroke: 'var(--border-light)', strokeWidth: 1 }} />
+                {SERIES.map((s) => (
+                  <Area
+                    key={s.key}
+                    type="monotone"
+                    dataKey={s.key}
+                    name={s.name}
+                    stroke={s.color}
+                    strokeWidth={2}
+                    fill={`url(#fill-${s.key})`}
+                    activeDot={{ r: 5, strokeWidth: 2, stroke: 'var(--bg-card)' }}
+                    dot={false}
+                    animationDuration={600}
+                  />
+                ))}
               </AreaChart>
             </ResponsiveContainer>
           </div>
         </div>
 
-        {/* Top Products */}
         <div className="card">
-          <div style={{ fontWeight: 700, fontSize: '15px', marginBottom: '4px' }}>Top Products by Stock</div>
-          <div className="text-muted text-sm" style={{ marginBottom: '16px' }}>Highest current stock</div>
+          <div className="card-header">
+            <div>
+              <div className="card-title">Top products by stock</div>
+              <div className="card-subtitle">Highest units on hand</div>
+            </div>
+            <Link to="/products" className="btn btn-ghost btn-sm">View all</Link>
+          </div>
           {topProducts.length === 0 ? (
-            <div className="empty-state" style={{ padding: '30px' }}>No products yet</div>
+            <div className="empty-state" style={{ padding: 30 }}><Package size={28} /><p>No products yet</p></div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              {topProducts.map((p, i) => (
-                <div key={p.id} style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                  <div style={{
-                    width: 32, height: 32, borderRadius: '8px',
-                    background: `hsl(${i * 60}, 60%, 20%)`,
-                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    fontSize: '13px', fontWeight: 700, color: `hsl(${i * 60}, 80%, 70%)`,
-                    flexShrink: 0,
-                  }}>
-                    {i + 1}
-                  </div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontWeight: 600, fontSize: '13px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {p.name}
+            <div className="dash-top">
+              {topProducts.map((p) => (
+                <div key={p.id} className="dash-top-row">
+                  <div className="dash-top-head">
+                    <div style={{ minWidth: 0 }}>
+                      <div className="truncate dash-top-name">{p.name}</div>
+                      <div className="dash-top-cat">{p.category?.name || 'Uncategorized'}</div>
                     </div>
-                    <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>{p.category?.name || 'Uncategorized'}</div>
+                    <div className="dash-top-qty">{formatNumber(p.currentStock)}</div>
                   </div>
-                  <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                    <div style={{ fontWeight: 700, fontSize: '14px' }}>{formatNumber(p.currentStock)}</div>
-                    <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>units</div>
-                  </div>
+                  <div className="dash-meter"><span style={{ width: `${(p.currentStock / maxStock) * 100}%` }} /></div>
                 </div>
               ))}
             </div>
@@ -219,58 +226,40 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* Recent Transactions */}
-      <div className="card">
-        <div style={{ fontWeight: 700, fontSize: '15px', marginBottom: '4px' }}>Recent Inventory Movements</div>
-        <div className="text-muted text-sm" style={{ marginBottom: '16px' }}>Last 10 stock transactions</div>
-
+      {/* Recent movements */}
+      <div className="card card-flush">
+        <div className="card-header">
+          <div>
+            <div className="card-title">Recent stock movements</div>
+            <div className="card-subtitle">Latest 10 inventory transactions</div>
+          </div>
+          <Link to="/inventory" className="btn btn-ghost btn-sm"><History size={14} /> Full ledger</Link>
+        </div>
         {recentTransactions.length === 0 ? (
-          <div className="empty-state">No transactions yet</div>
+          <div className="empty-state"><FileSpreadsheet size={30} /><p>No stock movements yet</p></div>
         ) : (
-          <div className="table-wrapper" style={{ border: 'none' }}>
-            <table>
-              <thead>
-                <tr>
-                  <th>Product</th>
-                  <th>Type</th>
-                  <th>Qty</th>
-                  <th>Stock Before</th>
-                  <th>Stock After</th>
-                  <th>By</th>
-                  <th>Date</th>
-                </tr>
-              </thead>
-              <tbody>
-                {recentTransactions.map((t) => {
-                  const meta = TRANSACTION_TYPE_LABELS[t.transactionType] || {};
-                  return (
-                    <tr key={t.id}>
-                      <td>
-                        <div style={{ fontWeight: 600 }}>{t.product?.name}</div>
-                        {t.product?.sku && <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>{t.product.sku}</div>}
-                      </td>
-                      <td>
-                        <span style={{
-                          display: 'inline-flex', alignItems: 'center', gap: 4,
-                          fontSize: '12px', fontWeight: 600, color: meta.color,
-                        }}>
-                          {meta.sign}{t.transactionType?.split('_').join(' ')}
-                        </span>
-                      </td>
-                      <td>
-                        <span style={{ fontWeight: 700, color: meta.color }}>
-                          {meta.sign}{formatNumber(t.quantity)}
-                        </span>
-                      </td>
-                      <td>{formatNumber(t.previousStock)}</td>
-                      <td style={{ fontWeight: 600 }}>{formatNumber(t.newStock)}</td>
-                      <td style={{ color: 'var(--text-secondary)' }}>{t.createdBy?.name || '—'}</td>
-                      <td style={{ color: 'var(--text-secondary)', fontSize: '12px' }}>{formatDateTime(t.createdAt)}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          <div className="dash-feed">
+            {recentTransactions.map((t) => {
+              const meta = TRANSACTION_TYPE_LABELS[t.transactionType] || {};
+              const isIn = t.newStock >= t.previousStock;
+              return (
+                <div key={t.id} className="dash-feed-row">
+                  <span className={`dash-feed-icon ${isIn ? 'in' : 'out'}`}>
+                    {isIn ? <ArrowDownLeft size={15} /> : <ArrowUpRight size={15} />}
+                  </span>
+                  <div className="dash-feed-main">
+                    <div className="truncate dash-feed-name">{t.product?.name}</div>
+                    <div className="dash-feed-meta">
+                      {meta.label || t.transactionType?.replaceAll('_', ' ').toLowerCase()} · {t.createdBy?.name || 'System'} · {formatDateTime(t.createdAt)}
+                    </div>
+                  </div>
+                  <div className="dash-feed-qty">
+                    <div className={isIn ? 'qty-in' : 'qty-out'}>{isIn ? '+' : '−'}{formatNumber(t.quantity)}</div>
+                    <div className="dash-feed-stock">{formatNumber(t.previousStock)} → {formatNumber(t.newStock)}</div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -281,16 +270,20 @@ export default function Dashboard() {
 function DashboardSkeleton() {
   return (
     <div>
-      <div className="grid-stat">
-        {[...Array(8)].map((_, i) => (
-          <div key={i} className="stat-card">
-            <div style={{ flex: 1 }}>
-              <div className="skeleton" style={{ height: 32, width: '60%', marginBottom: 8 }} />
-              <div className="skeleton" style={{ height: 14, width: '80%' }} />
-            </div>
-            <div className="skeleton" style={{ width: 48, height: 48, borderRadius: 12 }} />
+      <div className="skeleton" style={{ height: 14, width: 180, marginBottom: 10 }} />
+      <div className="skeleton" style={{ height: 30, width: 320, marginBottom: 28 }} />
+      <div className="dash-kpis">
+        {[...Array(4)].map((_, i) => (
+          <div key={i} className="dash-kpi">
+            <div className="skeleton" style={{ height: 14, width: '50%', marginBottom: 16 }} />
+            <div className="skeleton" style={{ height: 28, width: '70%', marginBottom: 10 }} />
+            <div className="skeleton" style={{ height: 12, width: '40%' }} />
           </div>
         ))}
+      </div>
+      <div className="dash-main">
+        <div className="card"><div className="skeleton" style={{ height: 300 }} /></div>
+        <div className="card"><div className="skeleton" style={{ height: 300 }} /></div>
       </div>
     </div>
   );

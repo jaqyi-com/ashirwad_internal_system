@@ -48,14 +48,19 @@ export default function App() {
       <BrowserRouter>
         <TopLoadingBar />
         <Toaster
-          position="top-right"
+          position="top-center"
+          gutter={8}
           toastOptions={{
+            duration: 3500,
             style: {
-              background: 'var(--bg-card)',
+              background: 'var(--bg-elevated)',
               color: 'var(--text-primary)',
-              border: '1px solid var(--border-light)',
+              border: '1px solid var(--border)',
               borderRadius: '10px',
-              fontSize: '13px',
+              fontSize: '13.5px',
+              fontWeight: 500,
+              padding: '10px 14px',
+              boxShadow: 'var(--shadow-lg)',
             },
             success: { iconTheme: { primary: 'var(--green)', secondary: 'var(--bg-card)' } },
             error: { iconTheme: { primary: 'var(--red)', secondary: 'var(--bg-card)' } },
