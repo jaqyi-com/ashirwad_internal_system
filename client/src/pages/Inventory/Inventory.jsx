@@ -54,7 +54,7 @@ export default function Inventory() {
         ) : transactions.length === 0 ? (
           <div className="empty-state"><History size={48} /><h3>No transactions yet</h3></div>
         ) : (
-          <table>
+          <table className="movements-table">
             <thead>
               <tr>
                 <th>Date</th>

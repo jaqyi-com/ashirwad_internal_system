@@ -1021,10 +1021,6 @@ tbody td .mono, tbody td.mono { white-space: nowrap; }
   .hide-tablet { display: none !important; }
   .page-content { padding: 24px 24px 40px; }
   .header { padding: 0 24px; }
-}
-
-@media (max-width: 768px) {
-  html, body, #root, .layout, .main-content, .page-content { max-width: 100vw; overflow-x: hidden; }
 
   /* Sidebar → drawer */
   .sidebar {
@@ -1048,6 +1044,12 @@ tbody td .mono, tbody td.mono { white-space: nowrap; }
     transition: opacity .2s;
   }
   .sidebar-overlay.mobile-open { opacity: 1; pointer-events: auto; }
+
+  .icon-btn.header-menu-btn { display: grid; }
+}
+
+@media (max-width: 768px) {
+  html, body, #root, .layout, .main-content, .page-content { max-width: 100vw; overflow-x: hidden; }
 
   /* Header */
   .header { padding: 0 12px; height: 56px; gap: 8px; }
@@ -1328,4 +1330,24 @@ tbody td .mono, tbody td.mono { white-space: nowrap; }
 body:has(.drawer-overlay) .ai-chatbot-root { display: none; }
 @media (max-width: 768px) {
   tbody td:first-child, tbody td:last-child { padding-left: 0; padding-right: 0; }
+}
+
+/* ─── Tablet & small laptop: drop secondary table columns (still on the detail/edit views) ─── */
+@media (min-width: 769px) and (max-width: 1280px) {
+  .pb-table th:nth-child(5), .pb-table td:nth-child(5) { display: none; }           /* Category */
+  .pb-table .ch-customer { max-width: 260px; }
+  .pb-table .ch-sub { flex-wrap: wrap; }
+  .pb-table .badge { white-space: nowrap; }
+  .pb-table .pb-from .truncate { max-width: 140px; }
+}
+@media (min-width: 769px) and (max-width: 1024px) {
+  .prod-table th:nth-child(2), .prod-table td:nth-child(2) { display: none; }       /* Category */
+  .suppliers-table th:nth-child(3), .suppliers-table td:nth-child(3),               /* Contact */
+  .suppliers-table th:nth-child(5), .suppliers-table td:nth-child(5),               /* Email */
+  .suppliers-table th:nth-child(7), .suppliers-table td:nth-child(7) { display: none; } /* City */
+  .movements-table th:nth-child(5), .movements-table td:nth-child(5),               /* Previous stock */
+  .movements-table th:nth-child(8), .movements-table td:nth-child(8) { display: none; } /* Notes */
+  .lowstock-table th:nth-child(4), .lowstock-table td:nth-child(4) { display: none; }   /* Location */
+  .pb-table th:nth-child(4), .pb-table td:nth-child(4) { display: none; }           /* Bill date */
+  .pb-table .pb-from .text-muted { display: none; }                                 /* received date */
 }

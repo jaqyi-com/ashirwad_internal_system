@@ -57,7 +57,7 @@ export default function LowStock() {
             <p>No products are below their minimum stock level.</p>
           </div>
         ) : (
-          <table>
+          <table className="lowstock-table">
             <thead>
               <tr>
                 <th>Product</th>

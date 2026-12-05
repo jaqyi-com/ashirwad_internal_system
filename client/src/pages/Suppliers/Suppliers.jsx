@@ -67,7 +67,7 @@ export default function Suppliers() {
         </div>
       ) : (
         <div className="table-wrapper">
-          <table>
+          <table className="suppliers-table">
             <thead>
               <tr>
                 <th>Name</th>
