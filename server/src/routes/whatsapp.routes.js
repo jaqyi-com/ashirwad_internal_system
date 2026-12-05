@@ -8,8 +8,9 @@ const billService = require('../services/bill.service');
 let waitUntil = (p) => p;
 try { ({ waitUntil } = require('@vercel/functions')); } catch { /* optional */ }
 
-const BILLS_PER_HOUR = parseInt(process.env.BILLS_PER_HOUR_LIMIT, 10) || 30;
-const HELP_TEXT = 'Namaste! 🙏 This is the Ashirwad Enterprises purchase-bill desk.\n\n📸 Send a clear photo (or PDF) of a purchase bill and I will save it and read the details automatically.\n\nTip: lay the bill flat, in good light, with all four corners visible.';
+const BILLS_PER_HOUR = parseInt(process.env.BILLS_PER_HOUR_LIMIT, 10) || 60;
+const PARALLEL = 4; // files read at the same time from one webhook delivery
+const HELP_TEXT = 'Namaste! 🙏 This is the Ashirwad Enterprises purchase-bill desk.\n\n📸 Send purchase bills as photos, PDFs or Word (.docx) files — one or many at once — and I will save each one and read the details automatically.\n\nTip: lay paper bills flat, in good light, with all four corners visible.';
 
 const router = express.Router();
 
@@ -67,16 +68,16 @@ router.post('/webhook', (req, res) => {
 });
 
 async function handleWebhook(body) {
+  const ctx = { acked: new Set() }; // senders already told "reading now" in this delivery
   for (const entry of body.entry || []) {
     for (const change of entry.changes || []) {
       const value = change.value || {};
       const contactName = value.contacts?.[0]?.profile?.name || '';
-      for (const message of value.messages || []) {
-        try {
-          await handleMessage(message, contactName);
-        } catch (e) {
-          console.error(`[WhatsApp] failed to handle message ${message.id}:`, e.message);
-        }
+      const messages = value.messages || [];
+      // Read several files at once so a batch fits inside the serverless time limit.
+      for (let i = 0; i < messages.length; i += PARALLEL) {
+        await Promise.all(messages.slice(i, i + PARALLEL).map((message) => handleMessage(message, contactName, ctx)
+          .catch((e) => console.error(`[WhatsApp] failed to handle message ${message.id}:`, e.message))));
       }
     }
   }
@@ -86,7 +87,7 @@ async function reply(to, text) {
   try { await whatsappService.sendMessage(to, text); } catch { /* logged in service */ }
 }
 
-async function handleMessage(message, contactName) {
+async function handleMessage(message, contactName, ctx = { acked: new Set() }) {
   const from = message.from;
   const media = message.type === 'image' ? message.image
     : message.type === 'document' ? message.document : null;
@@ -102,9 +103,15 @@ async function handleMessage(message, contactName) {
   // Meta retries deliveries — never store the same message twice.
   if (await prisma.purchaseBill.findUnique({ where: { waMessageId: message.id }, select: { id: true } })) return;
 
-  const mimeType = (media.mime_type || '').split(';')[0].trim().toLowerCase();
+  const mimeType = billService.normalizeMime(media.mime_type, media.filename);
   if (!billService.SUPPORTED_MIME.test(mimeType)) {
-    await reply(from, 'Sorry, I can only read bills sent as a photo (JPG/PNG) or a PDF. Please send it again in one of those formats.');
+    const name = media.filename ? `"${media.filename}"` : 'That file';
+    const hint = /msword|\.doc$/i.test(`${mimeType} ${media.filename || ''}`)
+      ? ' Old .doc files are not supported — please save it as .docx or PDF.'
+      : /sheet|excel|csv/i.test(`${mimeType} ${media.filename || ''}`)
+        ? ' Spreadsheets are not supported — please export it as PDF.'
+        : '';
+    await reply(from, `Sorry, ${name} can't be read. I accept bills as photos (JPG/PNG), PDFs or Word (.docx) files.${hint}`);
     return;
   }
 
@@ -127,13 +134,20 @@ async function handleMessage(message, contactName) {
     return;
   }
 
-  await reply(from, '📄 Got your bill — reading it now…');
+  // One "reading" acknowledgement per burst, not one per file when several are sent together.
+  if (!ctx.acked.has(from)) {
+    ctx.acked.add(from); // synchronous check-and-set: parallel files in this delivery see it
+    const justSent = await prisma.purchaseBill.count({
+      where: { senderWaNumber: from, createdAt: { gte: new Date(Date.now() - 45 * 1000) } },
+    });
+    if (!justSent) await reply(from, '📄 Got it — reading your bill now… (send as many as you like)');
+  }
 
   let bill;
   try {
     bill = await billService.createBill({
       buffer: file.buffer,
-      mimeType: (file.mimeType || mimeType).split(';')[0],
+      mimeType: billService.normalizeMime(file.mimeType || mimeType, media.filename),
       fileName: media.filename || null,
       source: 'WHATSAPP',
       waMessageId: message.id,

@@ -72,23 +72,48 @@ export default function PurchaseBills() {
   }, [anyProcessing, load]);
 
   const upload = async (e) => {
-    const file = e.target.files?.[0];
+    const files = Array.from(e.target.files || []);
     e.target.value = '';
-    if (!file) return;
-    if (file.size > 4 * 1024 * 1024) { toast.error('File too large (max 4 MB)'); return; }
-    const fd = new FormData();
-    fd.append('file', file);
+    if (!files.length) return;
+    const tooBig = files.filter((f) => f.size > 4 * 1024 * 1024);
+    if (tooBig.length) toast.error(`Skipped ${tooBig.map((f) => f.name).join(', ')} (over 4 MB)`);
+    const queue = files.filter((f) => f.size <= 4 * 1024 * 1024);
+    if (!queue.length) return;
+
     setUploading(true);
-    const t = toast.loading('Uploading and reading bill…');
-    try {
-      const { data } = await api.post('/purchase-bills', fd);
-      toast[data.status === 'FAILED' ? 'error' : 'success'](
-        data.status === 'FAILED' ? `${data.refNumber} saved, but it couldn't be read` : `${data.refNumber} captured`, { id: t });
-      load();
-      setOpenId(data.id);
-    } catch (err) {
-      toast.error(err.response?.data?.error || 'Upload failed', { id: t });
-    } finally { setUploading(false); }
+    const t = toast.loading(queue.length > 1 ? `Reading ${queue.length} files…` : 'Uploading and reading bill…');
+    const results = [];
+    let done = 0;
+    // A few at a time: each file is read by the AI on the server.
+    for (let i = 0; i < queue.length; i += 3) {
+      await Promise.all(queue.slice(i, i + 3).map(async (file) => {
+        const fd = new FormData();
+        fd.append('file', file);
+        try {
+          const { data } = await api.post('/purchase-bills', fd);
+          results.push({ file, bills: [data, ...(data.extraBills || [])] });
+        } catch (err) {
+          results.push({ file, error: err.response?.data?.error || 'Upload failed' });
+        }
+        done += 1;
+        if (queue.length > 1) toast.loading(`Reading files… ${done}/${queue.length}`, { id: t });
+      }));
+    }
+    setUploading(false);
+    load();
+
+    const bills = results.flatMap((r) => r.bills || []);
+    const failedUploads = results.filter((r) => r.error);
+    const unreadable = bills.filter((b) => b.status === 'FAILED').length;
+    const split = results.filter((r) => (r.bills || []).length > 1);
+    if (!bills.length) { toast.error(failedUploads[0]?.error || 'Upload failed', { id: t }); return; }
+
+    const parts = [`${bills.length} bill${bills.length === 1 ? '' : 's'} captured`];
+    if (split.length) parts.push(`${split.map((r) => `${r.bills.length} in ${r.file.name}`).join(', ')}`);
+    if (unreadable) parts.push(`${unreadable} unreadable`);
+    if (failedUploads.length) parts.push(`${failedUploads.length} file${failedUploads.length === 1 ? '' : 's'} failed: ${failedUploads.map((r) => r.file.name).join(', ')}`);
+    toast[unreadable || failedUploads.length ? 'error' : 'success'](parts.join(' · '), { id: t, duration: 6000 });
+    if (bills.length === 1) setOpenId(bills[0].id);
   };
 
   const remove = async (b) => {
@@ -109,12 +134,13 @@ export default function PurchaseBills() {
       <div className="page-header">
         <div>
           <h1>Purchase Bills</h1>
-          <p>Bills sent to the WhatsApp number are read automatically. Review and verify them here.</p>
+          <p>Photos, PDFs and Word files sent to the WhatsApp number are read automatically. Review and verify them here.</p>
         </div>
         <button className="btn btn-primary" onClick={() => fileRef.current.click()} disabled={uploading}>
-          {uploading ? <Loader2 size={16} className="spin" /> : <Upload size={16} />} Upload bill
+          {uploading ? <Loader2 size={16} className="spin" /> : <Upload size={16} />} Upload bills
         </button>
-        <input ref={fileRef} type="file" accept="image/*,application/pdf" hidden onChange={upload} />
+        <input ref={fileRef} type="file" multiple hidden onChange={upload}
+          accept="image/*,application/pdf,.pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
       </div>
 
       <div className="stat-strip">
@@ -154,7 +180,7 @@ export default function PurchaseBills() {
             <h3>{status || debounced ? 'No bills match' : 'No bills yet'}</h3>
             <p>{status || debounced
               ? 'Try another status or search term.'
-              : 'Send a photo of a purchase bill to your business WhatsApp number, or upload one here.'}</p>
+              : 'Send bills to your business WhatsApp number as photos, PDFs or Word files — or upload them here.'}</p>
             {status || debounced
               ? <button className="btn btn-secondary" onClick={() => { setStatus(''); setSearch(''); }}>Clear filters</button>
               : <button className="btn btn-primary" onClick={() => fileRef.current.click()}><Upload size={16} /> Upload bill</button>}
@@ -179,7 +205,7 @@ export default function PurchaseBills() {
                     <td>
                       <div className="pb-cell">
                         <div className={`pb-icon ${b.status === 'FAILED' ? 'bad' : ''}`}>
-                          {b.status === 'PROCESSING' ? <Loader2 size={17} className="spin" /> : b.file?.mimeType === 'application/pdf' ? <FileText size={17} /> : <Receipt size={17} />}
+                          {b.status === 'PROCESSING' ? <Loader2 size={17} className="spin" /> : /pdf|word/.test(b.file?.mimeType || '') ? <FileText size={17} /> : <Receipt size={17} />}
                         </div>
                         <div style={{ minWidth: 0 }}>
                           <div className="ch-customer truncate">
@@ -332,6 +358,9 @@ function BillDrawer({ id, canDelete, onClose, onChanged, onDelete }) {
 
   const close = () => { if (dirty && !confirm('Discard unsaved changes?')) return; onClose(); };
   const isPdf = bill?.file?.mimeType === 'application/pdf';
+  const isDocx = /wordprocessingml/.test(bill?.file?.mimeType || '');
+  const kind = isPdf ? 'PDF' : isDocx ? 'Word file' : 'image';
+  const ext = isPdf ? 'pdf' : isDocx ? 'docx' : 'jpg';
   const verified = bill?.status === 'VERIFIED';
 
   return (
@@ -381,17 +410,25 @@ function BillDrawer({ id, canDelete, onClose, onChanged, onDelete }) {
           {/* Original */}
           <div className="pb-viewer">
             <div className="pb-viewer-bar">
-              <span>Original {isPdf ? 'PDF' : 'image'}{bill.file?.size ? ` · ${(bill.file.size / 1024).toFixed(0)} KB` : ''}</span>
+              <span>Original {kind}{bill.file?.size ? ` · ${(bill.file.size / 1024).toFixed(0)} KB` : ''}</span>
               <div style={{ display: 'flex', gap: 2 }}>
-                {!isPdf && fileUrl && <button className="icon-btn" onClick={() => setZoom((z) => !z)} title={zoom ? 'Fit' : 'Zoom'} aria-label={zoom ? 'Fit to panel' : 'Zoom in'}>{zoom ? <ZoomOut size={16} /> : <ZoomIn size={16} />}</button>}
-                {fileUrl && <a className="icon-btn" href={fileUrl} target="_blank" rel="noreferrer" title="Open in new tab" aria-label="Open in new tab"><ExternalLink size={16} /></a>}
-                {fileUrl && <a className="icon-btn" href={fileUrl} download={bill.file?.fileName || `${bill.refNumber}.${isPdf ? 'pdf' : 'jpg'}`} title="Download" aria-label="Download"><Download size={16} /></a>}
+                {!isPdf && !isDocx && fileUrl && <button className="icon-btn" onClick={() => setZoom((z) => !z)} title={zoom ? 'Fit' : 'Zoom'} aria-label={zoom ? 'Fit to panel' : 'Zoom in'}>{zoom ? <ZoomOut size={16} /> : <ZoomIn size={16} />}</button>}
+                {fileUrl && !isDocx && <a className="icon-btn" href={fileUrl} target="_blank" rel="noreferrer" title="Open in new tab" aria-label="Open in new tab"><ExternalLink size={16} /></a>}
+                {fileUrl && <a className="icon-btn" href={fileUrl} download={bill.file?.fileName || `${bill.refNumber}.${ext}`} title="Download" aria-label="Download"><Download size={16} /></a>}
               </div>
             </div>
             <div className={`pb-viewer-body ${zoom ? 'zoomed' : ''}`}>
               {fileErr ? <div className="text-muted">Original file unavailable</div>
                 : !fileUrl ? <Loader2 size={20} className="spin" />
                 : isPdf ? <iframe src={fileUrl} title="Bill PDF" />
+                : isDocx ? (
+                  <div className="pb-docx">
+                    <FileText size={34} />
+                    <div className="pb-docx-name">{bill.file?.fileName || 'Word document'}</div>
+                    <div className="text-muted">Browsers can't preview Word files. Download it to compare with the details.</div>
+                    <a className="btn btn-secondary btn-sm" href={fileUrl} download={bill.file?.fileName || `${bill.refNumber}.docx`}><Download size={14} /> Download</a>
+                  </div>
+                )
                 : <img src={fileUrl} alt={`Bill ${bill.refNumber}`} onClick={() => setZoom((z) => !z)} />}
             </div>
           </div>

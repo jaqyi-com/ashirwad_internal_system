@@ -71,3 +71,7 @@
 .pb-date { font-size: 13px; color: var(--text-secondary); white-space: nowrap; }
 .pb-fields > .alert + .form-section { border-top: none; padding-top: 4px; }
 .pb-item { grid-template-columns: minmax(0, 1fr) 62px 56px 76px 56px 88px 30px; }
+
+.pb-docx { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; max-width: 280px; color: var(--text-muted); font-size: 13px; }
+.pb-docx svg { color: var(--accent-light); }
+.pb-docx-name { font-weight: 600; color: var(--text-primary); word-break: break-all; }

@@ -18,8 +18,9 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: billService.MAX_FILE_BYTES, files: 1 },
   fileFilter: (req, file, cb) => {
+    file.mimetype = billService.normalizeMime(file.mimetype, file.originalname);
     if (billService.SUPPORTED_MIME.test(file.mimetype)) cb(null, true);
-    else cb(httpError(400, 'Upload a JPG, PNG, WEBP, HEIC image or a PDF.'), false);
+    else cb(httpError(400, 'Upload a photo (JPG, PNG, WEBP, HEIC), a PDF or a Word (.docx) file.'), false);
   },
 }).single('file');
 
@@ -111,7 +112,7 @@ router.post('/', (req, res, next) => upload(req, res, (err) => {
     senderName: req.user.name,
     notes: req.body.notes,
   });
-  logAudit(req, 'CREATE', 'purchase_bills', bill.id, { newData: { refNumber: bill.refNumber, status: bill.status } });
+  logAudit(req, 'CREATE', 'purchase_bills', bill.id, { newData: { refNumber: bill.refNumber, status: bill.status, extraBills: (bill.extraBills || []).map((b) => b.refNumber) } });
   res.status(201).json(bill);
 }));
 
@@ -168,7 +169,7 @@ router.post('/:id/reprocess', asyncHandler(async (req, res) => {
   if (!exists) return res.status(404).json({ error: 'Bill not found.' });
   if (exists.status === 'VERIFIED') return res.status(400).json({ error: 'This bill is verified. Mark it as needing review before re-reading it.' });
   await prisma.purchaseBill.update({ where: { id: exists.id }, data: { status: 'PROCESSING', errorMessage: null } });
-  await billService.processBill(exists.id);
+  await billService.processBill(exists.id, { split: false });
   const bill = await prisma.purchaseBill.findUnique({ where: { id: exists.id }, include: { file: { select: { fileName: true, mimeType: true, size: true } } } });
   logAudit(req, 'UPDATE', 'purchase_bills', bill.id, { newData: { reprocessed: true, status: bill.status } });
   res.json(bill);
