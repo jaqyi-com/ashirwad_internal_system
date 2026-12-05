@@ -10,9 +10,14 @@ const { nextDocNumber, withDocNumberRetry, round2, TX_OPTIONS } = require('../ut
 // Vercel caps a serverless response at ~4.5 MB, and the file is served back through the API.
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const SUPPORTED_MIME = /^(image\/(jpeg|jpg|png|webp|gif|heic|heif)|application\/pdf)$/i;
-const MODEL = process.env.BILL_AI_MODEL || 'gpt-4o';
+// Gemini is preferred when configured; OpenAI is the fallback.
+const PROVIDER = process.env.GEMINI_API_KEY ? 'gemini' : process.env.OPENAI_API_KEY ? 'openai' : null;
+const MODEL = process.env.BILL_AI_MODEL || (PROVIDER === 'openai' ? 'gpt-4o' : 'gemini-3.5-flash');
+// Tried in order when the primary Gemini model is busy (429/503), retired (404) or slow.
+const GEMINI_FALLBACKS = (process.env.BILL_AI_FALLBACK_MODELS ?? 'gemini-flash-lite-latest').split(',').map((m) => m.trim()).filter(Boolean);
+const GEMINI_URL = (process.env.GEMINI_API_URL || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '');
 
-const openai = process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null;
+const openai = PROVIDER === 'openai' ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null;
 
 const SYSTEM_PROMPT = `You read purchase bills / tax invoices (mostly Indian GST invoices, sometimes handwritten or photographed at an angle) and extract their contents.
 Respond ONLY with a JSON object of exactly this shape. Use null for anything not present or unreadable — never guess or invent values.
@@ -99,14 +104,30 @@ function mapExtraction(x) {
   };
 }
 
-/** Send the file to the vision model and return the parsed JSON. */
-async function runExtraction(buffer, mimeType, fileName) {
-  if (!openai) throw new Error('AI reading is not configured (OPENAI_API_KEY missing). The original file was saved — fill the details in manually.');
-  const b64 = buffer.toString('base64');
+/** Gemini (native REST): handles images and PDFs via inline data, JSON output mode. */
+async function extractWithGemini(b64, mimeType, model, timeoutMs) {
+  const res = await fetch(`${GEMINI_URL}/models/${encodeURIComponent(model)}:generateContent`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+      contents: [{ role: 'user', parts: [{ text: 'Extract this bill.' }, { inline_data: { mime_type: mimeType, data: b64 } }] }],
+      generationConfig: { temperature: 0, responseMimeType: 'application/json' },
+    }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.error?.message || `Gemini request failed (${res.status})`), { status: res.status });
+  const cand = data.candidates?.[0];
+  const text = (cand?.content?.parts || []).filter((p) => !p.thought && p.text).map((p) => p.text).join('');
+  if (!text) throw new Error(cand?.finishReason ? `AI returned no result (${cand.finishReason})` : 'AI returned an empty response');
+  return JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ''));
+}
+
+async function extractWithOpenAI(b64, mimeType, fileName) {
   const filePart = /pdf/i.test(mimeType)
     ? { type: 'file', file: { filename: fileName || 'bill.pdf', file_data: `data:application/pdf;base64,${b64}` } }
     : { type: 'image_url', image_url: { url: `data:${mimeType};base64,${b64}`, detail: 'high' } };
-
   const res = await openai.chat.completions.create({
     model: MODEL,
     temperature: 0,
@@ -121,9 +142,39 @@ async function runExtraction(buffer, mimeType, fileName) {
   return JSON.parse(content);
 }
 
+/**
+ * Send the file to the configured vision model.
+ * @returns {Promise<{ raw: object, model: string }>}
+ */
+async function runExtraction(buffer, mimeType, fileName) {
+  if (!PROVIDER) throw new Error('AI reading is not configured (set GEMINI_API_KEY). The original file was saved — fill the details in manually.');
+  const b64 = buffer.toString('base64');
+  const mime = mimeType === 'image/jpg' ? 'image/jpeg' : mimeType;
+  if (PROVIDER === 'openai') return { raw: await extractWithOpenAI(b64, mime, fileName), model: MODEL };
+
+  const models = [MODEL, ...GEMINI_FALLBACKS.filter((m) => m !== MODEL)];
+  const deadline = Date.now() + 52000; // stay inside the 60 s serverless limit
+  let lastErr;
+  for (let i = 0; i < models.length; i++) {
+    const remaining = deadline - Date.now();
+    if (remaining < 5000) break;
+    const perTry = i === models.length - 1 ? remaining : Math.min(25000, remaining);
+    try {
+      return { raw: await extractWithGemini(b64, mime, models[i], perTry), model: models[i] };
+    } catch (err) {
+      lastErr = err;
+      const retryable = [404, 429, 500, 503].includes(err.status) || /abort|timeout/i.test(err.message);
+      console.warn(`[bills] ${models[i]} failed (${err.status || err.message}); ${retryable && i < models.length - 1 ? 'trying next model' : 'giving up'}`);
+      if (!retryable) break;
+    }
+  }
+  throw lastErr || new Error('AI reading failed');
+}
+
 function friendlyError(err) {
   const msg = String(err?.message || err || 'Unknown error').replace(/^\d{3}\s+/, '').trim();
   if (/timed? ?out/i.test(msg)) return 'The AI took too long to read this bill.';
+  if (/aborted|timeout/i.test(msg)) return 'The AI took too long to read this bill.';
   if (/json/i.test(msg)) return 'The AI response could not be understood.';
   return `AI could not read this bill: ${msg}`.replace(/[.\s]*$/, '.').slice(0, 500);
 }
@@ -133,7 +184,7 @@ async function processBill(billId) {
   const bill = await prisma.purchaseBill.findUnique({ where: { id: billId }, include: { file: true } });
   if (!bill?.file) return bill;
   try {
-    const raw = await runExtraction(Buffer.from(bill.file.data), bill.file.mimeType, bill.file.fileName);
+    const { raw, model } = await runExtraction(Buffer.from(bill.file.data), bill.file.mimeType, bill.file.fileName);
     const data = mapExtraction(raw);
     const notABill = raw.isBill === false;
     return await prisma.purchaseBill.update({
@@ -142,7 +193,7 @@ async function processBill(billId) {
         ...data,
         items: data.items,
         extractedData: raw,
-        aiModel: MODEL,
+        aiModel: model,
         status: 'NEEDS_REVIEW',
         errorMessage: notABill ? 'This does not look like a bill. Check the image.' : null,
       },
