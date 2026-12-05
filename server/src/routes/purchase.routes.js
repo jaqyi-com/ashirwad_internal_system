@@ -1,29 +1,35 @@
 const express = require('express');
 const prisma = require('../config/prisma');
 const { asyncHandler } = require('../middleware/error.middleware');
-const { authenticate } = require('../middleware/auth.middleware');
+const { authenticate, authorize } = require('../middleware/auth.middleware');
+const {
+  changeStock, nextDocNumber, withDocNumberRetry, round2, pageParams, httpError, TX_OPTIONS,
+} = require('../utils/stock');
+const { logAudit } = require('../utils/audit');
+
+const PO_STATUSES = ['DRAFT', 'PENDING', 'APPROVED', 'PARTIALLY_RECEIVED', 'RECEIVED', 'CANCELLED'];
 
 const router = express.Router();
 
 // GET /api/purchases
 router.get('/', authenticate, asyncHandler(async (req, res) => {
-  const { status, supplierId, page = 1, limit = 20 } = req.query;
+  const { status, supplierId } = req.query;
+  const { page, limit, skip } = pageParams(req.query);
   const where = {};
   if (status) where.status = status;
   if (supplierId) where.supplierId = supplierId;
 
-  const skip = (parseInt(page) - 1) * parseInt(limit);
   const [orders, total] = await Promise.all([
     prisma.purchaseOrder.findMany({
       where,
       include: { supplier: true, items: { include: { product: true } } },
       orderBy: { createdAt: 'desc' },
       skip,
-      take: parseInt(limit),
+      take: limit,
     }),
     prisma.purchaseOrder.count({ where }),
   ]);
-  res.json({ orders, total, page: parseInt(page), totalPages: Math.ceil(total / parseInt(limit)) });
+  res.json({ orders, total, page, totalPages: Math.ceil(total / limit) });
 }));
 
 // GET /api/purchases/:id
@@ -41,116 +47,111 @@ router.post('/', authenticate, asyncHandler(async (req, res) => {
   const { supplierId, items, notes, expectedDate } = req.body;
   if (!supplierId || !items?.length) return res.status(400).json({ error: 'Supplier and items required.' });
 
-  // Generate PO number
-  const count = await prisma.purchaseOrder.count();
-  const poNumber = `PO-${new Date().getFullYear()}-${String(count + 1).padStart(5, '0')}`;
-
   let subtotal = 0;
-  let gstAmount = 0;
   const itemsData = items.map((item) => {
-    const total = item.quantity * item.unitPrice;
+    const qty = parseInt(item.quantity, 10);
+    const price = parseFloat(item.unitPrice);
+    if (!item.productId || !Number.isInteger(qty) || qty <= 0) throw httpError(400, 'Each item needs a product and a positive quantity.');
+    if (!Number.isFinite(price) || price < 0) throw httpError(400, 'Each item needs a valid unit price.');
+    const total = round2(qty * price);
     subtotal += total;
-    return { productId: item.productId, orderedQty: item.quantity, unitPrice: item.unitPrice, totalPrice: total };
+    return { productId: item.productId, orderedQty: qty, unitPrice: price, totalPrice: total };
   });
 
-  // Get avg GST
-  const productIds = items.map(i => i.productId);
+  const productIds = [...new Set(itemsData.map(i => i.productId))];
   const products = await prisma.product.findMany({ where: { id: { in: productIds } }, select: { id: true, gstPercent: true } });
+  if (products.length !== productIds.length) return res.status(400).json({ error: 'One or more products were not found.' });
   const gstMap = Object.fromEntries(products.map(p => [p.id, parseFloat(p.gstPercent)]));
-  items.forEach(item => {
-    const gst = (item.quantity * item.unitPrice * (gstMap[item.productId] || 18)) / 100;
-    gstAmount += gst;
-  });
+  const gstAmount = round2(itemsData.reduce((g, it) => g + (it.totalPrice * (gstMap[it.productId] ?? 18)) / 100, 0));
+  subtotal = round2(subtotal);
 
-  const order = await prisma.purchaseOrder.create({
-    data: {
-      poNumber,
-      supplierId,
-      notes,
-      expectedDate: expectedDate ? new Date(expectedDate) : null,
-      subtotal,
-      gstAmount,
-      totalAmount: subtotal + gstAmount,
-      createdById: req.user.id,
-      items: { create: itemsData },
-    },
-    include: { supplier: true, items: { include: { product: true } } },
-  });
+  const order = await withDocNumberRetry(() => prisma.$transaction(async (tx) => {
+    const poNumber = await nextDocNumber(tx, 'purchaseOrder', 'poNumber', 'PO');
+    return tx.purchaseOrder.create({
+      data: {
+        poNumber,
+        supplierId,
+        notes,
+        expectedDate: expectedDate ? new Date(expectedDate) : null,
+        subtotal,
+        gstAmount,
+        totalAmount: round2(subtotal + gstAmount),
+        createdById: req.user.id,
+        items: { create: itemsData },
+      },
+      include: { supplier: true, items: { include: { product: true } } },
+    });
+  }, TX_OPTIONS));
 
+  logAudit(req, 'CREATE', 'purchases', order.id, { newData: { poNumber: order.poNumber, totalAmount: order.totalAmount } });
   res.status(201).json(order);
 }));
 
 // PATCH /api/purchases/:id/status
 router.patch('/:id/status', authenticate, asyncHandler(async (req, res) => {
   const { status } = req.body;
+  if (!PO_STATUSES.includes(status)) return res.status(400).json({ error: 'Invalid status.' });
   const order = await prisma.purchaseOrder.update({
     where: { id: req.params.id },
     data: { status },
   });
+  logAudit(req, 'UPDATE', 'purchases', order.id, { newData: { status } });
   res.json(order);
 }));
 
 // POST /api/purchases/:id/receive — Goods receiving
 router.post('/:id/receive', authenticate, asyncHandler(async (req, res) => {
   const { receivedItems } = req.body; // [{ purchaseOrderItemId, productId, receivedQty }]
-
-  const order = await prisma.purchaseOrder.findUnique({
-    where: { id: req.params.id },
-    include: { items: true },
-  });
-  if (!order) return res.status(404).json({ error: 'Order not found.' });
-
-  // Process each received item
-  for (const received of receivedItems) {
-    if (received.receivedQty <= 0) continue;
-
-    // Update PO item received qty
-    await prisma.purchaseOrderItem.update({
-      where: { id: received.purchaseOrderItemId },
-      data: { receivedQty: { increment: received.receivedQty } },
-    });
-
-    // Update product stock
-    const product = await prisma.product.findUnique({ where: { id: received.productId } });
-    const newStock = product.currentStock + received.receivedQty;
-
-    await prisma.product.update({
-      where: { id: received.productId },
-      data: { currentStock: newStock },
-    });
-
-    // Record inventory transaction
-    await prisma.inventoryTransaction.create({
-      data: {
-        productId: received.productId,
-        transactionType: 'PURCHASE',
-        quantity: received.receivedQty,
-        previousStock: product.currentStock,
-        newStock,
-        referenceType: 'PURCHASE_ORDER',
-        referenceId: order.id,
-        createdById: req.user.id,
-        notes: `Received via ${order.poNumber}`,
-      },
-    });
+  if (!Array.isArray(receivedItems) || receivedItems.length === 0) {
+    return res.status(400).json({ error: 'No received items provided.' });
   }
 
-  // Check if fully received
-  const updatedOrder = await prisma.purchaseOrder.findUnique({
-    where: { id: req.params.id },
-    include: { items: true },
-  });
-  const isFullyReceived = updatedOrder.items.every(i => i.receivedQty >= i.orderedQty);
-  const isPartiallyReceived = updatedOrder.items.some(i => i.receivedQty > 0);
+  const order = await prisma.$transaction(async (tx) => {
+    const order = await tx.purchaseOrder.findUnique({ where: { id: req.params.id }, include: { items: true } });
+    if (!order) throw httpError(404, 'Order not found.');
+    if (order.status === 'CANCELLED') throw httpError(400, 'Cannot receive goods on a cancelled purchase order.');
 
-  await prisma.purchaseOrder.update({
-    where: { id: req.params.id },
-    data: {
-      status: isFullyReceived ? 'RECEIVED' : isPartiallyReceived ? 'PARTIALLY_RECEIVED' : order.status,
-      receivedDate: isFullyReceived ? new Date() : null,
-    },
-  });
+    const itemsById = Object.fromEntries(order.items.map(i => [i.id, i]));
+    for (const received of receivedItems) {
+      const qty = parseInt(received.receivedQty, 10);
+      if (!Number.isInteger(qty) || qty <= 0) continue;
 
+      const poItem = itemsById[received.purchaseOrderItemId];
+      if (!poItem) throw httpError(400, 'Item does not belong to this purchase order.');
+      const remaining = poItem.orderedQty - poItem.receivedQty;
+      if (qty > remaining) {
+        throw httpError(400, `Cannot receive ${qty} — only ${Math.max(remaining, 0)} remaining on this order line.`);
+      }
+
+      await tx.purchaseOrderItem.update({
+        where: { id: poItem.id },
+        data: { receivedQty: { increment: qty } },
+      });
+      poItem.receivedQty += qty;
+
+      // Product always comes from the PO line, never from the request body.
+      await changeStock(tx, poItem.productId, qty, {
+        transactionType: 'PURCHASE',
+        referenceType: 'PURCHASE_ORDER',
+        referenceId: order.id,
+        notes: `Received via ${order.poNumber}`,
+        userId: req.user.id,
+      });
+    }
+
+    const isFullyReceived = order.items.every(i => i.receivedQty >= i.orderedQty);
+    const isPartiallyReceived = order.items.some(i => i.receivedQty > 0);
+    await tx.purchaseOrder.update({
+      where: { id: order.id },
+      data: {
+        status: isFullyReceived ? 'RECEIVED' : isPartiallyReceived ? 'PARTIALLY_RECEIVED' : order.status,
+        receivedDate: isFullyReceived ? new Date() : null,
+      },
+    });
+    return order;
+  }, TX_OPTIONS);
+
+  logAudit(req, 'RECEIVE', 'purchases', order.id, { newData: { poNumber: order.poNumber, receivedItems } });
   res.json({ message: 'Goods received successfully.' });
 }));
 
@@ -162,6 +163,12 @@ router.put('/:id', authenticate, asyncHandler(async (req, res) => {
     include: { items: true },
   });
   if (!existing) return res.status(404).json({ error: 'Purchase order not found.' });
+  if (status !== undefined && status !== '' && !PO_STATUSES.includes(status)) {
+    return res.status(400).json({ error: 'Invalid status.' });
+  }
+  if (items && items.length > 0 && existing.items.some(i => i.receivedQty > 0)) {
+    return res.status(400).json({ error: 'Items cannot be changed after goods have been received on this order.' });
+  }
 
   let subtotal = 0;
   let gstAmount = 0;
@@ -209,18 +216,29 @@ router.put('/:id', authenticate, asyncHandler(async (req, res) => {
     include: { supplier: true, items: { include: { product: true } } },
   });
 
+  logAudit(req, 'UPDATE', 'purchases', updatedOrder.id, { newData: { poNumber: updatedOrder.poNumber, totalAmount: updatedOrder.totalAmount } });
   res.json(updatedOrder);
 }));
 
 // DELETE /api/purchases/:id (cancel or delete)
-router.delete('/:id', authenticate, asyncHandler(async (req, res) => {
+router.delete('/:id', authenticate, authorize('ADMIN', 'MANAGER'), asyncHandler(async (req, res) => {
   const { hard } = req.query;
+  const order = await prisma.purchaseOrder.findUnique({ where: { id: req.params.id }, include: { items: true } });
+  if (!order) return res.status(404).json({ error: 'Purchase order not found.' });
+
   if (hard === 'true') {
-    await prisma.purchaseOrderItem.deleteMany({ where: { purchaseOrderId: req.params.id } });
-    await prisma.purchaseOrder.delete({ where: { id: req.params.id } });
+    if (order.items.some(i => i.receivedQty > 0)) {
+      return res.status(400).json({ error: 'Cannot permanently delete an order that has received goods. Cancel it or adjust stock instead.' });
+    }
+    await prisma.$transaction([
+      prisma.purchaseOrderItem.deleteMany({ where: { purchaseOrderId: order.id } }),
+      prisma.purchaseOrder.delete({ where: { id: order.id } }),
+    ]);
+    logAudit(req, 'DELETE', 'purchases', order.id, { oldData: order });
     return res.json({ message: 'Purchase order deleted permanently.' });
   }
-  await prisma.purchaseOrder.update({ where: { id: req.params.id }, data: { status: 'CANCELLED' } });
+  await prisma.purchaseOrder.update({ where: { id: order.id }, data: { status: 'CANCELLED' } });
+  logAudit(req, 'CANCEL', 'purchases', order.id, { oldData: { status: order.status } });
   res.json({ message: 'Purchase order cancelled.' });
 }));
 

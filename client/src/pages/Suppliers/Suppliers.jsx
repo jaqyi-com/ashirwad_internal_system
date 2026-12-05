@@ -38,8 +38,10 @@ export default function Suppliers() {
 
   const handleDelete = async (id) => {
     if (!confirm('Delete this supplier?')) return;
-    await api.delete(`/suppliers/${id}`);
-    toast.success('Deleted'); load();
+    try {
+      await api.delete(`/suppliers/${id}`);
+      toast.success('Deleted'); load();
+    } catch (err) { toast.error(err.response?.data?.error || 'Something went wrong'); }
   };
 
   return (

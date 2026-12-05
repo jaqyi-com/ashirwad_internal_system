@@ -28,9 +28,11 @@ export default function Settings() {
   };
 
   const deleteCoating = async (id) => {
-    await api.delete(`/coatings/${id}`);
-    toast.success('Deleted');
-    loadCoatings();
+    try {
+      await api.delete(`/coatings/${id}`);
+      toast.success('Deleted');
+      loadCoatings();
+    } catch (err) { toast.error(err.response?.data?.error || 'Something went wrong'); }
   };
 
   return (

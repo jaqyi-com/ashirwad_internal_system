@@ -2,6 +2,8 @@ const express = require('express');
 const prisma = require('../config/prisma');
 const { asyncHandler } = require('../middleware/error.middleware');
 const { authenticate } = require('../middleware/auth.middleware');
+const { changeStock, TX_OPTIONS } = require('../utils/stock');
+const { logAudit } = require('../utils/audit');
 
 const router = express.Router();
 
@@ -20,35 +22,33 @@ router.post('/', authenticate, asyncHandler(async (req, res) => {
     return res.status(400).json({ error: 'Product, type, quantity and reason are required.' });
   }
 
-  const product = await prisma.product.findUnique({ where: { id: productId } });
+  if (!['INCREASE', 'DECREASE'].includes(type)) return res.status(400).json({ error: 'Type must be INCREASE or DECREASE.' });
+  const qty = parseInt(quantity, 10);
+  if (!Number.isInteger(qty) || qty <= 0) return res.status(400).json({ error: 'Quantity must be a positive whole number.' });
+
+  const product = await prisma.product.findUnique({ where: { id: productId }, select: { id: true } });
   if (!product) return res.status(404).json({ error: 'Product not found.' });
 
-  const qty = parseInt(quantity);
-  const newStock = type === 'INCREASE'
-    ? product.currentStock + qty
-    : product.currentStock - qty;
-
-  if (newStock < 0) return res.status(400).json({ error: 'Stock cannot go below 0.' });
-
-  const [adjustment] = await prisma.$transaction([
-    prisma.stockAdjustment.create({
+  const adjustment = await prisma.$transaction(async (tx) => {
+    const adj = await tx.stockAdjustment.create({
       data: { productId, type, quantity: qty, reason, notes, adjustedById: req.user.id },
-    }),
-    prisma.product.update({ where: { id: productId }, data: { currentStock: newStock } }),
-    prisma.inventoryTransaction.create({
-      data: {
-        productId,
+    });
+    try {
+      await changeStock(tx, productId, type === 'INCREASE' ? qty : -qty, {
         transactionType: type === 'INCREASE' ? 'ADJUSTMENT_IN' : 'ADJUSTMENT_OUT',
-        quantity: qty,
-        previousStock: product.currentStock,
-        newStock,
         referenceType: 'ADJUSTMENT',
+        referenceId: adj.id,
         notes: reason,
-        createdById: req.user.id,
-      },
-    }),
-  ]);
+        userId: req.user.id,
+      });
+    } catch (err) {
+      if (err.statusCode === 400 && err.message.startsWith('Insufficient')) err.message = 'Stock cannot go below 0.';
+      throw err;
+    }
+    return adj;
+  }, TX_OPTIONS);
 
+  logAudit(req, 'CREATE', 'adjustments', adjustment.id, { newData: { productId, type, quantity: qty, reason } });
   res.status(201).json(adjustment);
 }));
 

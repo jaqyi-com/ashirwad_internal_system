@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const prisma = require('../config/prisma');
 const whatsappService = require('../services/whatsapp.service');
 const emailService = require('../services/email.service');
@@ -28,7 +29,25 @@ router.get('/webhook', (req, res) => {
   }
 });
 
+/**
+ * Verify Meta's X-Hub-Signature-256 header (HMAC-SHA256 of the raw body with the App Secret).
+ * Enforced only when META_APP_SECRET is configured, so existing deployments keep working.
+ */
+function hasValidSignature(req) {
+  const secret = process.env.META_APP_SECRET;
+  if (!secret) return true;
+  const header = req.get('x-hub-signature-256') || '';
+  if (!header.startsWith('sha256=') || !req.rawBody) return false;
+  const expected = Buffer.from('sha256=' + crypto.createHmac('sha256', secret).update(req.rawBody).digest('hex'));
+  const given = Buffer.from(header);
+  return given.length === expected.length && crypto.timingSafeEqual(given, expected);
+}
+
 router.post('/webhook', asyncHandler(async (req, res) => {
+  if (!hasValidSignature(req)) {
+    console.warn('[WhatsApp] Rejected webhook with invalid signature');
+    return res.sendStatus(401);
+  }
   try {
     const body = req.body;
 

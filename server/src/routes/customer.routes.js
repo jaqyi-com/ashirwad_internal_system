@@ -1,7 +1,8 @@
 const express = require('express');
 const prisma = require('../config/prisma');
 const { asyncHandler } = require('../middleware/error.middleware');
-const { authenticate } = require('../middleware/auth.middleware');
+const { authenticate, authorize } = require('../middleware/auth.middleware');
+const { logAudit } = require('../utils/audit');
 
 const router = express.Router();
 
@@ -36,7 +37,8 @@ router.put('/:id', authenticate, asyncHandler(async (req, res) => {
   res.json(customer);
 }));
 
-router.delete('/:id', authenticate, asyncHandler(async (req, res) => {
+router.delete('/:id', authenticate, authorize('ADMIN', 'MANAGER'), asyncHandler(async (req, res) => {
+  logAudit(req, 'DELETE', 'customers', req.params.id);
   await prisma.customer.update({ where: { id: req.params.id }, data: { isActive: false } });
   res.json({ message: 'Customer deleted.' });
 }));

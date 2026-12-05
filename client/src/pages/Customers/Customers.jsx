@@ -40,7 +40,7 @@ export default function Customers() {
       toast.success('Customer deleted');
       setDetail(null);
       load();
-    } catch { toast.error('Error deleting customer'); }
+    } catch (err) { toast.error(err.response?.data?.error || 'Error deleting customer'); }
   };
 
   const handleSubmit = async (e) => {

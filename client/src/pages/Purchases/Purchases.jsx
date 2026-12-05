@@ -87,9 +87,11 @@ export default function Purchases() {
 
   const handleCancel = async (id) => {
     if (!confirm('Cancel this order?')) return;
-    await api.delete(`/purchases/${id}`);
-    toast.success('Order cancelled');
-    load();
+    try {
+      await api.delete(`/purchases/${id}`);
+      toast.success('Order cancelled');
+      load();
+    } catch (err) { toast.error(err.response?.data?.error || 'Something went wrong'); }
   };
 
   const statuses = ['DRAFT', 'PENDING', 'APPROVED', 'PARTIALLY_RECEIVED', 'RECEIVED', 'CANCELLED'];

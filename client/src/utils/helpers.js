@@ -72,3 +72,12 @@ export const TRANSACTION_TYPE_LABELS = {
   EXPIRED: { label: 'Expired', color: 'var(--red)', sign: '-' },
   OPENING_STOCK: { label: 'Opening Stock', color: 'var(--purple)', sign: '+' },
 };
+
+// Escape a value for safe interpolation into an HTML string (print views, etc.)
+export const escapeHtml = (value) =>
+  String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');

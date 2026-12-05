@@ -28,9 +28,15 @@ router.post('/devices', authenticate, authorize('ADMIN', 'MANAGER'), asyncHandle
 
 // PUT /api/attendance/devices/:id
 router.put('/devices/:id', authenticate, authorize('ADMIN', 'MANAGER'), asyncHandler(async (req, res) => {
+  const { name, ipAddress, port, isActive } = req.body;
   const device = await prisma.attendanceDevice.update({
     where: { id: req.params.id },
-    data: req.body,
+    data: {
+      ...(name !== undefined && { name }),
+      ...(ipAddress !== undefined && { ipAddress }),
+      ...(port !== undefined && { port: parseInt(port) || 4370 }),
+      ...(isActive !== undefined && { isActive: !!isActive }),
+    },
   });
   res.json(device);
 }));

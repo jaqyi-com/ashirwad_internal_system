@@ -51,9 +51,11 @@ export default function DeviceSettings() {
 
   const removeDevice = async (id) => {
     if (!confirm('Deactivate this device?')) return;
-    await api.delete(`/attendance/devices/${id}`);
-    toast.success('Device deactivated');
-    load();
+    try {
+      await api.delete(`/attendance/devices/${id}`);
+      toast.success('Device deactivated');
+      load();
+    } catch (err) { toast.error(err.response?.data?.error || 'Something went wrong'); }
   };
 
   return (

@@ -3,6 +3,29 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const prisma = require('../config/prisma');
 const { asyncHandler } = require('../middleware/error.middleware');
+const { authenticate, authorize } = require('../middleware/auth.middleware');
+const { logAudit } = require('../utils/audit');
+
+const ROLES = ['ADMIN', 'MANAGER', 'WAREHOUSE_STAFF', 'ACCOUNTANT', 'SALES_STAFF', 'STAFF'];
+
+// Simple in-memory login throttle: 10 failed attempts per IP+email per 15 minutes.
+// (Per serverless instance — a basic brute-force brake, not a hard guarantee.)
+const failedLogins = new Map();
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_FAILS = 10;
+const loginKey = (req, email) =>
+  `${(req.headers['x-forwarded-for'] || req.ip || '').toString().split(',')[0].trim()}|${email}`;
+const isLocked = (key) => {
+  const entry = failedLogins.get(key);
+  if (!entry) return false;
+  if (Date.now() - entry.first > LOGIN_WINDOW_MS) { failedLogins.delete(key); return false; }
+  return entry.count >= LOGIN_MAX_FAILS;
+};
+const recordFail = (key) => {
+  const entry = failedLogins.get(key);
+  if (!entry || Date.now() - entry.first > LOGIN_WINDOW_MS) failedLogins.set(key, { count: 1, first: Date.now() });
+  else entry.count += 1;
+};
 
 const router = express.Router();
 
@@ -21,14 +44,21 @@ router.post('/login', asyncHandler(async (req, res) => {
   const { email, password } = req.body;
   if (!email || !password) return res.status(400).json({ error: 'Email and password required.' });
 
-  const user = await prisma.user.findUnique({ where: { email: email.toLowerCase() } });
-  if (!user || !user.isActive) return res.status(401).json({ error: 'Invalid credentials.' });
+  const key = loginKey(req, String(email).toLowerCase());
+  if (isLocked(key)) {
+    return res.status(429).json({ error: 'Too many failed login attempts. Please try again in 15 minutes.' });
+  }
+
+  const user = await prisma.user.findUnique({ where: { email: String(email).toLowerCase() } });
+  if (!user || !user.isActive) { recordFail(key); return res.status(401).json({ error: 'Invalid credentials.' }); }
 
   const valid = await bcrypt.compare(password, user.password);
-  if (!valid) return res.status(401).json({ error: 'Invalid credentials.' });
+  if (!valid) { recordFail(key); return res.status(401).json({ error: 'Invalid credentials.' }); }
+  failedLogins.delete(key);
 
   const { accessToken, refreshToken } = generateTokens(user.id);
   await prisma.user.update({ where: { id: user.id }, data: { refreshToken, lastLogin: new Date() } });
+  logAudit({ headers: req.headers, ip: req.ip, user }, 'LOGIN', 'auth', user.id);
 
   res.json({
     accessToken,
@@ -68,9 +98,11 @@ router.post('/logout', asyncHandler(async (req, res) => {
 }));
 
 // POST /api/auth/register (admin only for creating users)
-router.post('/register', asyncHandler(async (req, res) => {
+router.post('/register', authenticate, authorize('ADMIN'), asyncHandler(async (req, res) => {
   const { name, email, password, role } = req.body;
   if (!name || !email || !password) return res.status(400).json({ error: 'All fields required.' });
+  if (role && !ROLES.includes(role)) return res.status(400).json({ error: 'Invalid role.' });
+  if (String(password).length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters.' });
 
   const hashed = await bcrypt.hash(password, 12);
   const user = await prisma.user.create({
@@ -78,6 +110,7 @@ router.post('/register', asyncHandler(async (req, res) => {
     select: { id: true, name: true, email: true, role: true },
   });
 
+  logAudit(req, 'CREATE', 'users', user.id, { newData: user });
   res.status(201).json({ user });
 }));
 

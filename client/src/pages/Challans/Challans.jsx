@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import api from '../../utils/api';
-import { formatCurrency, formatDate, formatDateTime, getStatusBadge } from '../../utils/helpers';
+import { formatCurrency, formatDate, formatDateTime, getStatusBadge, escapeHtml } from '../../utils/helpers';
 import { Plus, X, Trash2, TrendingUp, Download, Eye, Edit2, Search, Printer, ClipboardList } from 'lucide-react';
 import toast from 'react-hot-toast';
 import ChallanPrintView from '../../components/Sales/ChallanPrintView';
@@ -196,13 +196,13 @@ export default function Challans() {
     <div class="meta-box">
       <div class="meta-title">Bill To</div>
       ${customer ? `
-        <div style="font-weight:700;font-size:14px;margin-bottom:6px">${customer.name}</div>
-        ${customer.company ? `<div style="color:#666;margin-bottom:4px">${customer.company}</div>` : ''}
-        ${customer.phone   ? `<div style="color:#666;margin-bottom:2px">📞 ${customer.phone}</div>` : ''}
-        ${customer.email   ? `<div style="color:#666;margin-bottom:2px">✉️ ${customer.email}</div>` : ''}
-        ${customer.address ? `<div style="color:#666;margin-bottom:2px">📍 ${customer.address}</div>` : ''}
-        ${customer.city || customer.state ? `<div style="color:#666">${[customer.city, customer.state].filter(Boolean).join(', ')}</div>` : ''}
-        ${customer.gstNumber ? `<div style="color:#666;margin-top:4px">GST: ${customer.gstNumber}</div>` : ''}
+        <div style="font-weight:700;font-size:14px;margin-bottom:6px">${escapeHtml(customer.name)}</div>
+        ${customer.company ? `<div style="color:#666;margin-bottom:4px">${escapeHtml(customer.company)}</div>` : ''}
+        ${customer.phone   ? `<div style="color:#666;margin-bottom:2px">📞 ${escapeHtml(customer.phone)}</div>` : ''}
+        ${customer.email   ? `<div style="color:#666;margin-bottom:2px">✉️ ${escapeHtml(customer.email)}</div>` : ''}
+        ${customer.address ? `<div style="color:#666;margin-bottom:2px">📍 ${escapeHtml(customer.address)}</div>` : ''}
+        ${customer.city || customer.state ? `<div style="color:#666">${escapeHtml([customer.city, customer.state].filter(Boolean).join(', '))}</div>` : ''}
+        ${customer.gstNumber ? `<div style="color:#666;margin-top:4px">GST: ${escapeHtml(customer.gstNumber)}</div>` : ''}
       ` : '<div style="color:#888">Walk-in Customer</div>'}
     </div>
     <div class="meta-box">
@@ -211,7 +211,7 @@ export default function Challans() {
       <div class="meta-row"><span>Date</span><span>${formatDate(sale.createdAt)}</span></div>
       <div class="meta-row"><span>Status</span><span>${sale.status}</span></div>
       <div class="meta-row"><span>Paid Amount</span><span>${formatCurrency(sale.paidAmount)}</span></div>
-      ${sale.createdBy ? `<div class="meta-row"><span>Created By</span><span>${sale.createdBy.name}</span></div>` : ''}
+      ${sale.createdBy ? `<div class="meta-row"><span>Created By</span><span>${escapeHtml(sale.createdBy.name)}</span></div>` : ''}
     </div>
   </div>
 
@@ -231,9 +231,9 @@ export default function Challans() {
       ${items.map((it, i) => `
         <tr>
           <td>${i + 1}</td>
-          <td><strong>${it.product?.name || '—'}</strong></td>
-          <td style="color:#888">${it.product?.partNumber || '—'}</td>
-          <td style="text-align:center">${it.quantity} ${it.product?.unit || ''}</td>
+          <td><strong>${escapeHtml(it.product?.name || '—')}</strong></td>
+          <td style="color:#888">${escapeHtml(it.product?.partNumber || '—')}</td>
+          <td style="text-align:center">${it.quantity} ${escapeHtml(it.product?.unit || '')}</td>
           <td style="text-align:right">${formatCurrency(it.unitPrice)}</td>
           <td style="text-align:center">${it.gstPercent || 0}%</td>
           <td style="text-align:right;font-weight:600">${formatCurrency(it.totalPrice)}</td>
@@ -251,7 +251,7 @@ export default function Challans() {
     </div>
   </div>
 
-  ${sale.notes ? `<div class="notes"><strong>Notes:</strong> ${sale.notes}</div>` : ''}
+  ${sale.notes ? `<div class="notes"><strong>Notes:</strong> ${escapeHtml(sale.notes)}</div>` : ''}
 
   <div class="footer">
     Generated on ${new Date().toLocaleString('en-IN')} · Ashirwad Enterprises IMS

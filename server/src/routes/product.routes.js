@@ -2,7 +2,9 @@ const express = require('express');
 const multer  = require('multer');
 const prisma  = require('../config/prisma');
 const { asyncHandler } = require('../middleware/error.middleware');
-const { authenticate } = require('../middleware/auth.middleware');
+const { authenticate, authorize } = require('../middleware/auth.middleware');
+const { pageParams } = require('../utils/stock');
+const { logAudit } = require('../utils/audit');
 const { uploadToGoogleDrive } = require('../utils/googleDrive');
 
 const router = express.Router();
@@ -46,7 +48,8 @@ const parseIndexArray = (val) => {
 
 // ─── GET /api/products ─────────────────────
 router.get('/', authenticate, asyncHandler(async (req, res) => {
-  const { search, categoryId, supplierId, page = 1, limit = 20 } = req.query;
+  const { search, categoryId, supplierId } = req.query;
+  const { page, limit, skip } = pageParams(req.query);
 
   const where = { isActive: true };
   if (search) {
@@ -59,18 +62,17 @@ router.get('/', authenticate, asyncHandler(async (req, res) => {
   if (categoryId) where.categoryId = categoryId;
   if (supplierId) where.supplierId = supplierId;
 
-  const skip = (parseInt(page) - 1) * parseInt(limit);
   const [products, total] = await Promise.all([
     prisma.product.findMany({
       where,
       include: { category: true, supplier: true, coatingType: true },
       orderBy: { name: 'asc' },
-      skip, take: parseInt(limit),
+      skip, take: limit,
     }),
     prisma.product.count({ where }),
   ]);
 
-  res.json({ products, total, page: parseInt(page), totalPages: Math.ceil(total / parseInt(limit)) });
+  res.json({ products, total, page, totalPages: Math.ceil(total / limit) });
 }));
 
 // ─── GET /api/products/low-stock ───────────
@@ -148,6 +150,7 @@ router.post('/', authenticate, asyncHandler(async (req, res) => {
     });
   }
 
+  logAudit(req, 'CREATE', 'products', product.id, { newData: { name: product.name, price: product.price, currentStock: product.currentStock } });
   res.status(201).json(product);
 }));
 
@@ -236,12 +239,18 @@ router.put('/:id', authenticate, asyncHandler(async (req, res) => {
     });
   }
 
+  logAudit(req, 'UPDATE', 'products', product.id, {
+    oldData: { name: existing.name, price: existing.price, purchasePrice: existing.purchasePrice, gstPercent: existing.gstPercent, currentStock: existing.currentStock },
+    newData: { name: product.name, price: product.price, purchasePrice: product.purchasePrice, gstPercent: product.gstPercent, currentStock: product.currentStock },
+  });
+
   res.json(product);
 }));
 
 // ─── DELETE /api/products/:id ───────────────
-router.delete('/:id', authenticate, asyncHandler(async (req, res) => {
+router.delete('/:id', authenticate, authorize('ADMIN', 'MANAGER'), asyncHandler(async (req, res) => {
   await prisma.product.update({ where: { id: req.params.id }, data: { isActive: false } });
+  logAudit(req, 'DELETE', 'products', req.params.id);
   res.json({ message: 'Product deleted.' });
 }));
 

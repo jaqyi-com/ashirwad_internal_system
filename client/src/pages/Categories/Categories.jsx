@@ -36,7 +36,7 @@ export default function Categories() {
   const handleDelete = async (id) => {
     if (!confirm('Delete this category?')) return;
     try { await api.delete(`/categories/${id}`); toast.success('Deleted'); load(); }
-    catch { toast.error('Error'); }
+    catch (err) { toast.error(err.response?.data?.error || 'Error'); }
   };
 
   const PRESET_COLORS = ['#6366f1', '#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#f97316', '#06b6d4'];

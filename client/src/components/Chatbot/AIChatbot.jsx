@@ -217,8 +217,15 @@ export default function AIChatbot() {
     const lines = text.split('\n');
 
     return lines.map((line, idx) => {
+      // Escape first: text can contain product/customer names from the database.
+      const safe = line
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
       // Bold items
-      let formatted = line.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
+      let formatted = safe.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
       // Inline code / SKU
       formatted = formatted.replace(/`([^`]+)`/g, '<span class="chat-code">$1</span>');
 
@@ -228,7 +235,7 @@ export default function AIChatbot() {
         );
       }
       if (line.startsWith('#')) {
-        return <h4 key={idx} className="chat-header-line" dangerouslySetInnerHTML={{ __html: formatted.replace(/#/g, '') }} />;
+        return <h4 key={idx} className="chat-header-line" dangerouslySetInnerHTML={{ __html: formatted.replace(/^#+\s*/, '') }} />;
       }
       if (line.trim() === '') {
         return <div key={idx} className="chat-spacer" />;
