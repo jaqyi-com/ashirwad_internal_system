@@ -11,7 +11,7 @@ import { findPage } from './navConfig';
 
 // Pages that render their own title block (page-header) or a custom hero.
 const SELF_TITLED = new Set([
-  '/', '/download', '/settings', '/audit', '/customers', '/purchases', '/suppliers', '/low-stock',
+  '/', '/products', '/purchase-bills', '/download', '/settings', '/audit', '/customers', '/purchases', '/suppliers', '/low-stock',
   '/inventory', '/adjustments', '/categories', '/reports', '/users', '/challans',
 ]);
 

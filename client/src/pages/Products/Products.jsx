@@ -1,19 +1,33 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import api from '../../utils/api';
 import { formatCurrency, formatNumber, getStockStatus, GST_SLABS } from '../../utils/helpers';
 import {
-  Plus, Search, Edit2, Trash2, X, Package, Eye, ImagePlus,
+  Plus, Search, Edit2, Trash2, X, Package, Eye, ImagePlus, LayoutList, LayoutGrid,
+  Download, MapPin, ChevronLeft, ChevronRight, Info, SearchX,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import ProductDetailModal from './ProductDetailModal';
 import imageCompression from 'browser-image-compression';
+import ProductDetailModal from './ProductDetailModal';
+import Drawer from '../../components/Common/Drawer';
+import Combobox from '../../components/Common/Combobox';
+import ActionMenu from '../../components/Common/ActionMenu';
+import { useDebounced } from '../../components/Common/popover';
+import './Products.css';
+
+const PAGE_SIZE = 24;
+const UNITS = ['pcs', 'kg', 'g', 'litre', 'ml', 'meter', 'cm', 'box', 'set', 'pair', 'roll'];
 
 const INITIAL_FORM = {
   name: '', partNumber: '', description: '', specifications: '',
   categoryId: '', company: '', supplierId: '', location: '',
-  price: '0', purchasePrice: '0', gstPercent: '18',
+  price: '', purchasePrice: '', gstPercent: '18',
   currentStock: '0', unit: 'pcs', coatingTypeId: '', barcode: '', hsnCode: '',
   customGst: '',
+};
+
+const csvCell = (v) => {
+  const s = String(v ?? '');
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
 export default function Products() {
@@ -21,54 +35,61 @@ export default function Products() {
   const [total, setTotal]             = useState(0);
   const [loading, setLoading]         = useState(true);
   const [search, setSearch]           = useState(() => new URLSearchParams(window.location.search).get('search') || '');
+  const debouncedSearch               = useDebounced(search, 280);
+  const [filterCategory, setFilterCategory] = useState('');
+  const [page, setPage]               = useState(1);
+  const [view, setView]               = useState(() => localStorage.getItem('products-view') || 'table');
+
   const [categories, setCategories]   = useState([]);
   const [suppliers, setSuppliers]     = useState([]);
   const [coatings, setCoatings]       = useState([]);
-  const [showModal, setShowModal]     = useState(false);
+
+  const [showForm, setShowForm]       = useState(false);
   const [editProduct, setEditProduct] = useState(null);
   const [detailProduct, setDetailProduct] = useState(null);
   const [form, setForm]               = useState(INITIAL_FORM);
+  const [useCustomGst, setUseCustomGst] = useState(false);
+  const [saving, setSaving]           = useState(false);
+  const [exporting, setExporting]     = useState(false);
 
-  // Image state — track NEW files + which EXISTING indices to remove
-  // (we never send existing base64 data back to server — avoids body size limits)
+  // Image state — new files + indices of existing images to remove
   const [removedProductIdxs, setRemovedProductIdxs] = useState(new Set());
   const [removedDesignIdxs,  setRemovedDesignIdxs]  = useState(new Set());
-  const [newProductFiles, setNewProductFiles] = useState([]); // { file, preview }
-  const [newDesignFiles,  setNewDesignFiles]  = useState([]); // { file, preview }
-
-  const [saving, setSaving]           = useState(false);
-  const [page, setPage]               = useState(1);
-  const [useCustomGst, setUseCustomGst] = useState(false);
-  const [filterCategory, setFilterCategory] = useState('');
+  const [newProductFiles, setNewProductFiles] = useState([]);
+  const [newDesignFiles,  setNewDesignFiles]  = useState([]);
   const productImgRef = useRef();
   const designImgRef  = useRef();
 
-  // ─── Data loading ────────────────────────────
-  const load = async () => {
+  const setField = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+
+  // ─── Data ────────────────────────────────────
+  const load = useCallback(async () => {
     setLoading(true);
     try {
-      const params = { search, page, limit: 20 };
+      const params = { search: debouncedSearch, page, limit: PAGE_SIZE };
       if (filterCategory) params.categoryId = filterCategory;
       const { data } = await api.get('/products', { params });
       setProducts(data.products);
       setTotal(data.total);
     } catch (e) { console.error(e); }
     finally { setLoading(false); }
-  };
+  }, [debouncedSearch, page, filterCategory]);
 
-  const loadMeta = async () => {
-    const [catRes, supRes, coatRes] = await Promise.all([
-      api.get('/categories'), api.get('/suppliers'), api.get('/coatings'),
-    ]);
-    setCategories(catRes.data);
-    setSuppliers(supRes.data);
-    setCoatings(coatRes.data);
-  };
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { setPage(1); }, [debouncedSearch, filterCategory]);
+  useEffect(() => {
+    Promise.all([api.get('/categories'), api.get('/suppliers'), api.get('/coatings')])
+      .then(([c, s, co]) => { setCategories(c.data); setSuppliers(s.data); setCoatings(co.data); })
+      .catch(() => {});
+  }, []);
 
-  useEffect(() => { load(); }, [search, page, filterCategory]);
-  useEffect(() => { loadMeta(); }, []);
+  const changeView = (v) => { setView(v); localStorage.setItem('products-view', v); };
 
-  // ─── Modal helpers ───────────────────────────
+  const categoryOptions = useMemo(() => categories.map((c) => ({ value: c.id, label: c.name })), [categories]);
+  const supplierOptions = useMemo(() => suppliers.map((s) => ({ value: s.id, label: s.name, sub: s.phone || s.city || '' })), [suppliers]);
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+
+  // ─── Form open/close ─────────────────────────
   const resetImageState = () => {
     setRemovedProductIdxs(new Set());
     setRemovedDesignIdxs(new Set());
@@ -79,201 +100,209 @@ export default function Products() {
   const openAdd = () => {
     setEditProduct(null);
     setForm(INITIAL_FORM);
-    resetImageState();
     setUseCustomGst(false);
-    setShowModal(true);
+    resetImageState();
+    setShowForm(true);
   };
 
   const openEdit = (p) => {
     setEditProduct(p);
-    const isCustomGst = !GST_SLABS.find(s => s.value === parseFloat(p.gstPercent));
+    const isCustomGst = !GST_SLABS.find((s) => s.value === parseFloat(p.gstPercent));
     setUseCustomGst(isCustomGst);
     setForm({
-      name:           p.name          || '',
-      partNumber:     p.partNumber    || '',
-      description:    p.description   || '',
-      specifications: p.specifications || '',
-      categoryId:     p.categoryId    || '',
-      company:        p.company       || '',
-      supplierId:     p.supplierId    || '',
-      location:       p.location      || '',
-      price:          String(p.price          || '0'),
-      purchasePrice:  String(p.purchasePrice  || '0'),
-      gstPercent:     String(p.gstPercent     || '18'),
-      currentStock:   String(p.currentStock   || '0'),
-      unit:           p.unit          || 'pcs',
-      coatingTypeId:  p.coatingTypeId || '',
-      barcode:        p.barcode       || '',
-      hsnCode:        p.hsnCode       || '',
-      customGst:      isCustomGst ? String(p.gstPercent) : '',
+      name: p.name || '', partNumber: p.partNumber || '', description: p.description || '',
+      specifications: p.specifications || '', categoryId: p.categoryId || '', company: p.company || '',
+      supplierId: p.supplierId || '', location: p.location || '',
+      price: String(p.price ?? ''), purchasePrice: String(p.purchasePrice ?? ''),
+      gstPercent: String(p.gstPercent ?? '18'), currentStock: String(p.currentStock ?? '0'),
+      unit: p.unit || 'pcs', coatingTypeId: p.coatingTypeId || '', barcode: p.barcode || '',
+      hsnCode: p.hsnCode || '', customGst: isCustomGst ? String(p.gstPercent) : '',
     });
     resetImageState();
-    setShowModal(true);
+    setShowForm(true);
   };
 
-  // ─── Image management ────────────────────────
+  // ─── Images ──────────────────────────────────
   const addFiles = async (e, type) => {
     const files = Array.from(e.target.files);
-    e.target.value = ''; // Reset input early
-
-    toast.loading('Compressing images...', { id: 'compress' });
+    e.target.value = '';
+    if (!files.length) return;
+    toast.loading('Optimizing images…', { id: 'compress' });
+    let items;
     try {
-      const compressedItems = await Promise.all(files.map(async (f) => {
-        const options = { maxSizeMB: 0.2, maxWidthOrHeight: 800, useWebWorker: true };
-        const compressedFile = await imageCompression(f, options);
-        return { file: compressedFile, preview: URL.createObjectURL(compressedFile) };
+      items = await Promise.all(files.map(async (f) => {
+        const file = await imageCompression(f, { maxSizeMB: 0.2, maxWidthOrHeight: 800, useWebWorker: true });
+        return { file, preview: URL.createObjectURL(file) };
       }));
-      
-      if (type === 'product') setNewProductFiles(prev => [...prev, ...compressedItems]);
-      else setNewDesignFiles(prev => [...prev, ...compressedItems]);
-      
-      toast.success('Images optimized', { id: 'compress' });
-    } catch (err) {
-      console.error(err);
-      toast.error('Failed to compress some images', { id: 'compress' });
-      // Fallback
-      const items = files.map(f => ({ file: f, preview: URL.createObjectURL(f) }));
-      if (type === 'product') setNewProductFiles(prev => [...prev, ...items]);
-      else setNewDesignFiles(prev => [...prev, ...items]);
+      toast.success('Images ready', { id: 'compress' });
+    } catch {
+      items = files.map((f) => ({ file: f, preview: URL.createObjectURL(f) }));
+      toast.error('Some images could not be compressed', { id: 'compress' });
     }
+    if (type === 'product') setNewProductFiles((prev) => [...prev, ...items]);
+    else setNewDesignFiles((prev) => [...prev, ...items]);
   };
 
   const removeExistingImg = (idx, type) => {
-    if (type === 'product') setRemovedProductIdxs(prev => new Set([...prev, idx]));
-    else setRemovedDesignIdxs(prev => new Set([...prev, idx]));
+    if (type === 'product') setRemovedProductIdxs((prev) => new Set([...prev, idx]));
+    else setRemovedDesignIdxs((prev) => new Set([...prev, idx]));
   };
-
   const removeNewImg = (idx, type) => {
-    if (type === 'product') setNewProductFiles(prev => prev.filter((_, i) => i !== idx));
-    else setNewDesignFiles(prev => prev.filter((_, i) => i !== idx));
+    if (type === 'product') setNewProductFiles((prev) => prev.filter((_, i) => i !== idx));
+    else setNewDesignFiles((prev) => prev.filter((_, i) => i !== idx));
   };
+  const totalProductImgs = (editProduct?.productImages || []).filter((_, i) => !removedProductIdxs.has(i)).length + newProductFiles.length;
+  const totalDesignImgs  = (editProduct?.designImages  || []).filter((_, i) => !removedDesignIdxs.has(i)).length + newDesignFiles.length;
 
-  // Current visible existing images (excluding removed)
-  const visibleProductImgs = (editProduct?.productImages || []).filter((_, i) => !removedProductIdxs.has(i));
-  const visibleDesignImgs  = (editProduct?.designImages  || []).filter((_, i) => !removedDesignIdxs.has(i));
-  const totalProductImgs   = visibleProductImgs.length + newProductFiles.length;
-  const totalDesignImgs    = visibleDesignImgs.length  + newDesignFiles.length;
-
-  // ─── Submit ──────────────────────────────────
+  // ─── Save ────────────────────────────────────
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (!form.name.trim()) { toast.error('Product name is required'); return; }
     setSaving(true);
     try {
-      const finalGst = useCustomGst ? form.customGst : form.gstPercent;
-
-      // Step 1: Save metadata as plain JSON (no multipart — always works through Vercel proxy)
       const payload = {
-        name:           form.name,
-        partNumber:     form.partNumber     || null,
-        description:    form.description    || null,
+        name: form.name.trim(),
+        partNumber: form.partNumber || null,
+        description: form.description || null,
         specifications: form.specifications || null,
-        categoryId:     form.categoryId     || null,
-        company:        form.company        || null,
-        supplierId:     form.supplierId     || null,
-        location:       form.location       || null,
-        price:          form.price,
-        purchasePrice:  form.purchasePrice,
-        gstPercent:     finalGst,
-        currentStock:   form.currentStock,
-        unit:           form.unit,
-        coatingTypeId:  form.coatingTypeId  || null,
-        barcode:        form.barcode        || null,
-        hsnCode:        form.hsnCode        || null,
+        categoryId: form.categoryId || null,
+        company: form.company || null,
+        supplierId: form.supplierId || null,
+        location: form.location || null,
+        price: form.price || 0,
+        purchasePrice: form.purchasePrice || 0,
+        gstPercent: useCustomGst ? form.customGst : form.gstPercent,
+        currentStock: form.currentStock,
+        unit: form.unit,
+        coatingTypeId: form.coatingTypeId || null,
+        barcode: form.barcode || null,
+        hsnCode: form.hsnCode || null,
       };
+      const { data: saved } = editProduct
+        ? await api.put(`/products/${editProduct.id}`, payload)
+        : await api.post('/products', payload);
 
-      let savedProduct;
-      if (editProduct) {
-        const { data } = await api.put(`/products/${editProduct.id}`, payload);
-        savedProduct = data;
-      } else {
-        const { data } = await api.post('/products', payload);
-        savedProduct = data;
-      }
-
-      // Step 2: Handle image changes via separate FormData POST (only when needed)
-      const hasRemovals = removedProductIdxs.size > 0 || removedDesignIdxs.size > 0;
-      const hasNewFiles = newProductFiles.length > 0   || newDesignFiles.length > 0;
-
-      if (hasRemovals || hasNewFiles) {
+      if (removedProductIdxs.size || removedDesignIdxs.size || newProductFiles.length || newDesignFiles.length) {
         const fd = new FormData();
         fd.append('removeProductImageIndices', JSON.stringify([...removedProductIdxs]));
-        fd.append('removeDesignImageIndices',  JSON.stringify([...removedDesignIdxs]));
+        fd.append('removeDesignImageIndices', JSON.stringify([...removedDesignIdxs]));
         newProductFiles.forEach(({ file }) => fd.append('productImages', file));
-        newDesignFiles.forEach(({ file })  => fd.append('designImages', file));
-        await api.post(`/products/${savedProduct.id}/images`, fd);
+        newDesignFiles.forEach(({ file }) => fd.append('designImages', file));
+        await api.post(`/products/${saved.id}/images`, fd);
       }
 
-      toast.success(editProduct ? 'Product updated!' : 'Product added!');
-      setShowModal(false);
+      toast.success(editProduct ? 'Product updated' : 'Product added');
+      setShowForm(false);
       load();
     } catch (err) {
-      console.error('Save error:', err?.response?.data || err.message);
-      toast.error(err.response?.data?.error || err.message || 'Error saving product');
+      toast.error(err.response?.data?.error || err.message || 'Could not save product');
     } finally { setSaving(false); }
   };
 
-
-  const handleDelete = async (id) => {
-    if (!confirm('Delete this product?')) return;
-    try { await api.delete(`/products/${id}`); toast.success('Product deleted'); load(); }
-    catch (err) { toast.error(err.response?.data?.error || 'Error deleting product'); }
+  const handleDelete = async (p) => {
+    if (!confirm(`Delete “${p.name}”? It will be removed from the catalog.`)) return;
+    try { await api.delete(`/products/${p.id}`); toast.success('Product deleted'); load(); }
+    catch (err) { toast.error(err.response?.data?.error || 'Could not delete product'); }
   };
 
-  // ─── Render ───────────────────────────────────
+  const exportCsv = async () => {
+    setExporting(true);
+    try {
+      const params = { search: debouncedSearch, limit: 2000 };
+      if (filterCategory) params.categoryId = filterCategory;
+      const { data } = await api.get('/products', { params });
+      const header = ['Name', 'Part No', 'Brand', 'Category', 'Supplier', 'Location', 'Unit', 'HSN', 'Selling Price', 'Purchase Price', 'GST %', 'Stock', 'Status'];
+      const rows = data.products.map((p) => [
+        p.name, p.partNumber, p.company, p.category?.name, p.supplier?.name, p.location, p.unit, p.hsnCode,
+        p.price, p.purchasePrice, p.gstPercent, p.currentStock, getStockStatus(p.currentStock, p.minStock).label,
+      ]);
+      const csv = [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\n');
+      const url = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }));
+      const a = Object.assign(document.createElement('a'), { href: url, download: `products-${new Date().toISOString().slice(0, 10)}.csv` });
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success(`Exported ${data.products.length} products`);
+    } catch { toast.error('Export failed'); }
+    finally { setExporting(false); }
+  };
+
+  const margin = (() => {
+    const sp = parseFloat(form.price); const pp = parseFloat(form.purchasePrice);
+    if (!(sp > 0) || !(pp > 0)) return null;
+    return { amount: sp - pp, pct: ((sp - pp) / sp) * 100 };
+  })();
+
+  const rowActions = (p) => [
+    { label: 'View details', icon: Eye, onClick: () => setDetailProduct(p) },
+    { label: 'Edit product', icon: Edit2, onClick: () => openEdit(p) },
+    { divider: true },
+    { label: 'Delete', icon: Trash2, danger: true, onClick: () => handleDelete(p) },
+  ];
+
+  const hasFilters = !!(debouncedSearch || filterCategory);
+
+  // ─── Render ──────────────────────────────────
   return (
     <div>
-      {/* Toolbar */}
-      <div className="products-toolbar">
-        <div className="search-bar" style={{ flex: 1, minWidth: 200 }}>
-          <Search size={16} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
-          <input placeholder="Search products, part number..." value={search}
-            onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+      <div className="page-header">
+        <div>
+          <h1>Products</h1>
+          <p>{loading && !products.length ? 'Loading catalog…' : `${formatNumber(total)} ${hasFilters ? 'matching' : 'active'} product${total === 1 ? '' : 's'}`}</p>
         </div>
-        <select className="form-select" value={filterCategory}
-          onChange={(e) => setFilterCategory(e.target.value)}>
-          <option value="">All Categories</option>
-          {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </select>
-        <button className="btn btn-primary" onClick={openAdd}>
-          <Plus size={16} /> Add Product
-        </button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button className="btn btn-secondary" onClick={exportCsv} disabled={exporting || !total}>
+            <Download size={15} /> <span className="hide-mobile">{exporting ? 'Exporting…' : 'Export'}</span>
+          </button>
+          <button className="btn btn-primary" onClick={openAdd}><Plus size={16} /> Add product</button>
+        </div>
       </div>
 
-      <div style={{ marginBottom: 16, fontSize: '13px', color: 'var(--text-secondary)' }}>
-        {formatNumber(total)} products
+      <div className="toolbar">
+        <div className="search-bar" style={{ flex: 1, minWidth: 220 }}>
+          <Search size={16} />
+          <input placeholder="Search by name, part number or brand…" value={search} onChange={(e) => setSearch(e.target.value)} />
+          {search && <button className="icon-btn" style={{ width: 24, height: 24 }} onClick={() => setSearch('')} aria-label="Clear search"><X size={14} /></button>}
+        </div>
+        <div className="products-filter">
+          <Combobox value={filterCategory} onChange={setFilterCategory} options={categoryOptions}
+            placeholder="All categories" searchPlaceholder="Find a category…" clearable />
+        </div>
+        <div className="segmented icon-only hide-mobile" role="group" aria-label="View">
+          <button className={view === 'table' ? 'active' : ''} onClick={() => changeView('table')} title="List view" aria-label="List view"><LayoutList size={16} /></button>
+          <button className={view === 'grid' ? 'active' : ''} onClick={() => changeView('grid')} title="Grid view" aria-label="Grid view"><LayoutGrid size={16} /></button>
+        </div>
       </div>
 
-      {/* Table */}
-      <div className="table-wrapper">
-        {loading ? (
-          <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-secondary)' }}>
-            <Package size={32} style={{ opacity: 0.3, display: 'block', margin: '0 auto 12px' }} />
-            Loading products...
+      {loading && !products.length ? (
+        <ProductsSkeleton view={view} />
+      ) : products.length === 0 ? (
+        <div className="card empty-state">
+          {hasFilters ? <SearchX size={40} /> : <Package size={40} />}
+          <h3>{hasFilters ? 'No products match your filters' : 'No products yet'}</h3>
+          <p>{hasFilters ? 'Try a different search or clear the category filter.' : 'Add your first product to start tracking stock.'}</p>
+          {hasFilters
+            ? <button className="btn btn-secondary" onClick={() => { setSearch(''); setFilterCategory(''); }}>Clear filters</button>
+            : <button className="btn btn-primary" onClick={openAdd}><Plus size={16} /> Add product</button>}
+        </div>
+      ) : view === 'grid' ? (
+        <>
+          <div className={`prod-grid ${loading ? 'is-loading' : ''}`}>
+            {products.map((p) => <ProductCard key={p.id} p={p} onOpen={() => setDetailProduct(p)} actions={rowActions(p)} />)}
           </div>
-        ) : products.length === 0 ? (
-          <div className="empty-state">
-            <Package size={48} />
-            <h3>No products found</h3>
-            <p>{search ? 'Try a different search term' : 'Add your first product'}</p>
-            <button className="btn btn-primary" onClick={openAdd} style={{ marginTop: 8 }}>
-              <Plus size={16} /> Add Product
-            </button>
-          </div>
-        ) : (
-          <table>
+          <Pager page={page} totalPages={totalPages} total={total} onPage={setPage} standalone />
+        </>
+      ) : (
+        <div className={`table-wrapper ${loading ? 'is-loading' : ''}`}>
+          <table className="prod-table">
             <thead>
               <tr>
                 <th>Product</th>
-                <th className="hide-mobile">Part No.</th>
-                <th className="hide-mobile hide-narrow">HSN Code</th>
-                <th className="hide-mobile">Category</th>
-                <th className="hide-tablet">Supplier</th>
-                <th className="hide-tablet">Location</th>
-                <th>Price (₹)</th>
-                <th className="hide-mobile">GST</th>
-                <th>Stock</th>
+                <th>Category</th>
+                <th className="num">Stock</th>
+                <th className="hide-mobile hide-tablet">Location</th>
+                <th className="hide-mobile num">Price</th>
                 <th className="hide-mobile">Status</th>
-                <th></th>
+                <th aria-label="Actions" />
               </tr>
             </thead>
             <tbody>
@@ -281,52 +310,45 @@ export default function Products() {
                 const status = getStockStatus(p.currentStock, p.minStock);
                 const thumb = p.productImages?.[0] || p.designImages?.[0];
                 return (
-                  <tr key={p.id} className="product-row" onClick={() => setDetailProduct(p)} style={{ cursor: 'pointer' }}>
+                  <tr key={p.id} className="product-row" onClick={() => setDetailProduct(p)}>
                     <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                        {thumb ? (
-                          <img src={thumb} alt={p.name} className="product-thumb" />
-                        ) : (
-                          <div className="product-thumb-placeholder">
-                            <Package size={16} style={{ color: 'var(--text-muted)' }} />
+                      <div className="prod-cell">
+                        {thumb ? <img src={thumb} alt="" className="product-thumb" loading="lazy" /> : <div className="product-thumb-placeholder"><Package size={16} /></div>}
+                        <div style={{ minWidth: 0 }}>
+                          <div className="prod-name truncate">{p.name}</div>
+                          <div className="prod-meta">
+                            {p.partNumber && <span className="mono">{p.partNumber}</span>}
+                            {p.partNumber && p.company && <span className="dot-sep" />}
+                            {p.company && <span>{p.company}</span>}
+                            {p.coatingType && <span className="badge badge-gray" style={{ height: 18, fontSize: 10.5 }}>{p.coatingType.name}</span>}
                           </div>
-                        )}
-                        <div>
-                          <div style={{ fontWeight: 600 }}>{p.name}</div>
-                          {p.company && <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>{p.company}</div>}
-                          {p.coatingType && <span className="badge badge-blue" style={{ marginTop: 2 }}>{p.coatingType.name}</span>}
-                          {((p.productImages?.length || 0) + (p.designImages?.length || 0)) > 0 && (
-                            <span style={{ fontSize: '10px', color: 'var(--text-muted)', marginLeft: 4 }}>
-                              📷 {(p.productImages?.length || 0) + (p.designImages?.length || 0)}
-                            </span>
-                          )}
                         </div>
                       </div>
                     </td>
-                    <td className="hide-mobile">
-                      {p.partNumber ? <div className="mono" style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>{p.partNumber}</div> : '—'}
+                    <td>
+                      <span className="hide-desktop" style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{formatCurrency(p.price)}</span>
+                      <span className="hide-desktop prod-mobile-sep">·</span>
+                      {p.category ? <span className="prod-cat">{p.category.name}</span> : <span className="text-muted">—</span>}
                     </td>
-                    <td className="hide-mobile hide-narrow">
-                      {p.hsnCode ? <div style={{ fontSize: '12px' }}>{p.hsnCode}</div> : '—'}
+                    <td className="num">
+                      <div className="stock-cell">
+                        <span className={`stock-dot ${status.className}`} />
+                        <span className="stock-qty">{formatNumber(p.currentStock)}</span>
+                        <span className="stock-unit">{p.unit}</span>
+                      </div>
                     </td>
-                    <td className="hide-mobile">
-                      {p.category ? <span className="badge badge-blue">{p.category.name}</span> : '—'}
+                    <td className="hide-mobile hide-tablet">
+                      {p.location ? <span className="prod-loc"><MapPin size={13} /> {p.location}</span> : <span className="text-muted">—</span>}
                     </td>
-                    <td className="hide-tablet" style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                      {p.supplier?.name || '—'}
+                    <td className="hide-mobile num">
+                      <div style={{ fontWeight: 600 }}>{formatCurrency(p.price)}</div>
+                      <div className="prod-gst">+{parseFloat(p.gstPercent)}% GST</div>
                     </td>
-                    <td className="hide-tablet">
-                      {p.location ? <span className="badge badge-gray">📦 {p.location}</span> : '—'}
-                    </td>
-                    <td style={{ fontWeight: 600 }}>{formatCurrency(p.price)}</td>
-                    <td className="hide-mobile"><span className="badge badge-gray">{p.gstPercent}%</span></td>
-                    <td style={{ fontWeight: 700, fontSize: '15px' }}>{formatNumber(p.currentStock)}</td>
-                    <td className="hide-mobile"><span className={`badge ${status.className}`}>{status.label}</span></td>
-                    <td onClick={e => e.stopPropagation()}>
-                      <div style={{ display: 'flex', gap: 4 }}>
-                        <button className="btn btn-secondary btn-sm btn-icon" onClick={() => setDetailProduct(p)} title="View"><Eye size={14} /></button>
-                        <button className="btn btn-secondary btn-sm btn-icon" onClick={() => openEdit(p)} title="Edit"><Edit2 size={14} /></button>
-                        <button className="btn btn-danger btn-sm btn-icon" onClick={() => handleDelete(p.id)} title="Delete"><Trash2 size={14} /></button>
+                    <td className="hide-mobile"><span className={`badge badge-dot ${status.className}`}>{status.label}</span></td>
+                    <td onClick={(e) => e.stopPropagation()}>
+                      <div className="row-actions">
+                        <button className="btn btn-ghost btn-sm btn-icon hide-mobile" onClick={() => openEdit(p)} title="Edit"><Edit2 size={15} /></button>
+                        <ActionMenu items={rowActions(p)} />
                       </div>
                     </td>
                   </tr>
@@ -334,229 +356,248 @@ export default function Products() {
               })}
             </tbody>
           </table>
-        )}
-      </div>
-
-      {/* Pagination */}
-      {total > 20 && (
-        <div style={{ display: 'flex', justifyContent: 'center', gap: 8, marginTop: 16 }}>
-          <button className="btn btn-secondary btn-sm" disabled={page === 1} onClick={() => setPage(p => p - 1)}>Previous</button>
-          <span style={{ padding: '6px 12px', color: 'var(--text-secondary)', fontSize: '13px' }}>
-            Page {page} of {Math.ceil(total / 20)}
-          </span>
-          <button className="btn btn-secondary btn-sm" disabled={page >= Math.ceil(total / 20)} onClick={() => setPage(p => p + 1)}>Next</button>
+          <Pager page={page} totalPages={totalPages} total={total} onPage={setPage} />
         </div>
       )}
 
-      {/* Product Detail Modal */}
       {detailProduct && (
-        <ProductDetailModal
-          product={detailProduct}
-          onClose={() => setDetailProduct(null)}
-          onEdit={(p) => { setDetailProduct(null); openEdit(p); }}
-        />
+        <ProductDetailModal product={detailProduct} onClose={() => setDetailProduct(null)} onEdit={(p) => { setDetailProduct(null); openEdit(p); }} />
       )}
 
-      {/* Add / Edit Modal */}
-      {showModal && (
-        <div className="modal-overlay" onClick={(e) => e.target === e.currentTarget && setShowModal(false)}>
-          <div className="modal modal-lg">
-            <div className="modal-header">
-              <h2>{editProduct ? 'Edit Product' : 'Add Product'}</h2>
-              <button className="btn btn-secondary btn-icon btn-sm" onClick={() => setShowModal(false)}><X size={16} /></button>
+      {/* ─── Add / Edit drawer ─── */}
+      <Drawer
+        open={showForm}
+        onClose={() => !saving && setShowForm(false)}
+        title={editProduct ? 'Edit product' : 'Add product'}
+        subtitle={editProduct ? editProduct.name : 'Add a new item to your catalog'}
+        width={640}
+        closeOnOverlay={false}
+        footer={(
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setShowForm(false)} disabled={saving}>Cancel</button>
+            <button type="submit" form="product-form" className="btn btn-primary" disabled={saving}>
+              {saving ? 'Saving…' : editProduct ? 'Save changes' : 'Add product'}
+            </button>
+          </>
+        )}
+      >
+        <form id="product-form" onSubmit={handleSubmit}>
+          <section className="form-section">
+            <div className="form-section-head"><div className="form-section-title">Basics</div></div>
+            <div className="form-grid">
+              <div className="form-group span-2">
+                <label className="form-label" htmlFor="p-name">Product name <span>*</span></label>
+                <input id="p-name" className="form-input" value={form.name} onChange={(e) => setField('name', e.target.value)} placeholder="e.g. Hinge 4&quot; Stainless Steel" required autoFocus />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Category</label>
+                <Combobox value={form.categoryId} onChange={(v) => setField('categoryId', v)} options={categoryOptions} placeholder="Select category" clearable />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Supplier</label>
+                <Combobox value={form.supplierId} onChange={(v) => setField('supplierId', v)} options={supplierOptions} placeholder="Select supplier" clearable />
+              </div>
+              <div className="form-group">
+                <label className="form-label" htmlFor="p-brand">Brand / company</label>
+                <input id="p-brand" className="form-input" value={form.company} onChange={(e) => setField('company', e.target.value)} placeholder="e.g. Godrej" />
+              </div>
+              <div className="form-group">
+                <label className="form-label" htmlFor="p-loc">Shelf location</label>
+                <input id="p-loc" className="form-input" value={form.location} onChange={(e) => setField('location', e.target.value)} placeholder="e.g. Rack A-12" />
+              </div>
             </div>
+          </section>
 
-            <form onSubmit={handleSubmit}>
-              <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-
-                {/* Basic Info */}
-                <Section title="Basic Information">
-                  <div className="grid-2" style={{ gap: 12 }}>
-                    <div className="form-group" style={{ gridColumn: '1 / -1' }}>
-                      <label className="form-label">Product Name <span>*</span></label>
-                      <input className="form-input" value={form.name}
-                        onChange={e => setForm({ ...form, name: e.target.value })}
-                        placeholder="Enter product name" required />
-                    </div>
-                    <div className="form-group">
-                      <label className="form-label">Category</label>
-                      <select className="form-select" value={form.categoryId}
-                        onChange={e => setForm({ ...form, categoryId: e.target.value })}>
-                        <option value="">Select Category</option>
-                        {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                      </select>
-                    </div>
-                    <div className="form-group">
-                      <label className="form-label">Supplier</label>
-                      <select className="form-select" value={form.supplierId}
-                        onChange={e => setForm({ ...form, supplierId: e.target.value })}>
-                        <option value="">Select Supplier</option>
-                        {suppliers.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-                      </select>
-                    </div>
-                    <div className="form-group">
-                      <label className="form-label">Location (Shelf No.)</label>
-                      <input className="form-input" value={form.location}
-                        onChange={e => setForm({ ...form, location: e.target.value })}
-                        placeholder="e.g. A-12, Shelf 3" />
-                    </div>
-                  </div>
-                </Section>
-
-                {/* Identification */}
-                <Section title="Identification">
-                  <div className="grid-2" style={{ gap: 12 }}>
-                    <div className="form-group">
-                      <label className="form-label">Part Number</label>
-                      <input className="form-input mono" value={form.partNumber}
-                        onChange={e => setForm({ ...form, partNumber: e.target.value })}
-                        placeholder="Manufacturer part number" />
-                    </div>
-                    <div className="form-group">
-                      <label className="form-label">Unit</label>
-                      <select className="form-select" value={form.unit}
-                        onChange={e => setForm({ ...form, unit: e.target.value })}>
-                        {['pcs', 'kg', 'g', 'litre', 'ml', 'meter', 'cm', 'box', 'set', 'pair', 'roll'].map(u => (
-                          <option key={u} value={u}>{u}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="form-group">
-                      <label className="form-label">HSN Code</label>
-                      <input className="form-input mono" value={form.hsnCode}
-                        onChange={e => setForm({ ...form, hsnCode: e.target.value })}
-                        placeholder="e.g. 8708" />
-                    </div>
-                    <div className="form-group">
-                      <label className="form-label">Barcode</label>
-                      <input className="form-input mono" value={form.barcode}
-                        onChange={e => setForm({ ...form, barcode: e.target.value })}
-                        placeholder="Barcode / QR value" />
-                    </div>
-                  </div>
-                </Section>
-
-                {/* Pricing & Stock */}
-                <Section title="Pricing & Stock">
-                  <div className="grid-3" style={{ gap: 12 }}>
-                    <div className="form-group">
-                      <label className="form-label">Selling Price (₹)</label>
-                      <input type="number" min="0" step="0.01" className="form-input"
-                        value={form.price} onChange={e => setForm({ ...form, price: e.target.value })} />
-                    </div>
-
-                    <div className="form-group">
-                      <label className="form-label">GST</label>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                        <select className="form-select" value={useCustomGst ? 'custom' : form.gstPercent}
-                          onChange={e => {
-                            if (e.target.value === 'custom') setUseCustomGst(true);
-                            else { setUseCustomGst(false); setForm({ ...form, gstPercent: e.target.value }); }
-                          }}>
-                          <option value="">Select GST</option>
-                          {GST_SLABS.map(s => <option key={s.value} value={String(s.value)}>{s.label}</option>)}
-                          <option value="custom">Custom %</option>
-                        </select>
-                        {useCustomGst && (
-                          <input type="number" min="0" max="100" step="0.1" className="form-input"
-                            placeholder="Enter custom GST %" value={form.customGst}
-                            onChange={e => setForm({ ...form, customGst: e.target.value })} />
-                        )}
-                      </div>
-                    </div>
-                    <div className="form-group">
-                      <label className="form-label">Current Stock</label>
-                      <input type="number" min="0" className="form-input"
-                        value={form.currentStock} onChange={e => setForm({ ...form, currentStock: e.target.value })} />
-                    </div>
-                  </div>
-                </Section>
-
-                {/* Coating */}
-                <Section title="Coating Info">
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                    <button type="button" onClick={() => setForm({ ...form, coatingTypeId: '' })}
-                      className={`btn btn-sm ${!form.coatingTypeId ? 'btn-primary' : 'btn-secondary'}`}>None</button>
-                    {coatings.map(c => (
-                      <button key={c.id} type="button" onClick={() => setForm({ ...form, coatingTypeId: c.id })}
-                        className={`btn btn-sm ${form.coatingTypeId === c.id ? 'btn-primary' : 'btn-secondary'}`}>{c.name}</button>
-                    ))}
-                  </div>
-                </Section>
-
-                {/* Images */}
-                <Section title="Images">
-                  <ImageUploadGrid
-                    label="📷 Product Images"
-                    existingImgs={editProduct?.productImages || []}
-                    removedIdxs={removedProductIdxs}
-                    newFiles={newProductFiles}
-                    onRemoveExisting={idx => removeExistingImg(idx, 'product')}
-                    onRemoveNew={idx => removeNewImg(idx, 'product')}
-                    onAdd={() => productImgRef.current.click()}
-                    total={totalProductImgs}
-                  />
-                  <input ref={productImgRef} type="file" accept="image/*" multiple
-                    style={{ display: 'none' }} onChange={e => addFiles(e, 'product')} />
-
-                  <div style={{ marginTop: 14 }}>
-                    <ImageUploadGrid
-                      label="🎨 Design Images"
-                      existingImgs={editProduct?.designImages || []}
-                      removedIdxs={removedDesignIdxs}
-                      newFiles={newDesignFiles}
-                      onRemoveExisting={idx => removeExistingImg(idx, 'design')}
-                      onRemoveNew={idx => removeNewImg(idx, 'design')}
-                      onAdd={() => designImgRef.current.click()}
-                      total={totalDesignImgs}
-                    />
-                    <input ref={designImgRef} type="file" accept="image/*" multiple
-                      style={{ display: 'none' }} onChange={e => addFiles(e, 'design')} />
-                  </div>
-                </Section>
-
-                {/* Details */}
-                <Section title="Details">
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    <div className="form-group">
-                      <label className="form-label">Specifications</label>
-                      <textarea className="form-textarea" value={form.specifications}
-                        onChange={e => setForm({ ...form, specifications: e.target.value })}
-                        placeholder="Technical specifications, dimensions, material, etc." rows={3} />
-                    </div>
-                    <div className="form-group">
-                      <label className="form-label">Description</label>
-                      <textarea className="form-textarea" value={form.description}
-                        onChange={e => setForm({ ...form, description: e.target.value })}
-                        placeholder="Product description..." rows={3} />
-                    </div>
-                  </div>
-                </Section>
+          <section className="form-section">
+            <div className="form-section-head">
+              <div className="form-section-title">Pricing & stock</div>
+              {margin && (
+                <span className={`badge ${margin.amount >= 0 ? 'badge-green' : 'badge-red'}`}>
+                  {margin.amount >= 0 ? 'Margin' : 'Loss'} {formatCurrency(Math.abs(margin.amount))} · {margin.pct.toFixed(1)}%
+                </span>
+              )}
+            </div>
+            <div className="form-grid">
+              <div className="form-group">
+                <label className="form-label" htmlFor="p-price">Selling price</label>
+                <div className="input-affix"><span className="affix">₹</span>
+                  <input id="p-price" type="number" min="0" step="0.01" inputMode="decimal" className="form-input" value={form.price} onChange={(e) => setField('price', e.target.value)} placeholder="0.00" />
+                </div>
               </div>
-
-              <div className="modal-footer">
-                <button type="button" className="btn btn-secondary" onClick={() => setShowModal(false)}>Cancel</button>
-                <button type="submit" className="btn btn-primary" disabled={saving}>
-                  {saving ? 'Saving…' : editProduct ? 'Update Product' : 'Add Product'}
-                </button>
+              <div className="form-group">
+                <label className="form-label" htmlFor="p-cost">Purchase price</label>
+                <div className="input-affix"><span className="affix">₹</span>
+                  <input id="p-cost" type="number" min="0" step="0.01" inputMode="decimal" className="form-input" value={form.purchasePrice} onChange={(e) => setField('purchasePrice', e.target.value)} placeholder="0.00" />
+                </div>
+                <span className="form-hint">Used for inventory valuation</span>
               </div>
-            </form>
-          </div>
-        </div>
-      )}
+              <div className="form-group">
+                <label className="form-label" htmlFor="p-gst">GST</label>
+                <select id="p-gst" className="form-select" value={useCustomGst ? 'custom' : form.gstPercent}
+                  onChange={(e) => {
+                    if (e.target.value === 'custom') setUseCustomGst(true);
+                    else { setUseCustomGst(false); setField('gstPercent', e.target.value); }
+                  }}>
+                  {GST_SLABS.map((s) => <option key={s.value} value={String(s.value)}>{s.label}</option>)}
+                  <option value="custom">Custom rate…</option>
+                </select>
+                {useCustomGst && (
+                  <input type="number" min="0" max="100" step="0.1" className="form-input" style={{ marginTop: 6 }} placeholder="GST %" value={form.customGst} onChange={(e) => setField('customGst', e.target.value)} />
+                )}
+              </div>
+              <div className="form-group">
+                <label className="form-label" htmlFor="p-stock">{editProduct ? 'Current stock' : 'Opening stock'}</label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input id="p-stock" type="number" min="0" inputMode="numeric" className="form-input" value={form.currentStock} onChange={(e) => setField('currentStock', e.target.value)} />
+                  <select className="form-select" style={{ width: 110 }} value={form.unit} onChange={(e) => setField('unit', e.target.value)} aria-label="Unit">
+                    {UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
+                  </select>
+                </div>
+                {editProduct && (
+                  <span className="form-hint" style={{ display: 'flex', gap: 5, alignItems: 'flex-start' }}>
+                    <Info size={13} style={{ flexShrink: 0, marginTop: 2 }} /> For corrections with a reason, use Stock Adjustments.
+                  </span>
+                )}
+              </div>
+            </div>
+          </section>
+
+          <section className="form-section">
+            <div className="form-section-head"><div className="form-section-title">Identification</div></div>
+            <div className="form-grid-3">
+              <div className="form-group">
+                <label className="form-label" htmlFor="p-pn">Part number</label>
+                <input id="p-pn" className="form-input mono" value={form.partNumber} onChange={(e) => setField('partNumber', e.target.value)} placeholder="HG-SS-4" />
+              </div>
+              <div className="form-group">
+                <label className="form-label" htmlFor="p-hsn">HSN code</label>
+                <input id="p-hsn" className="form-input mono" value={form.hsnCode} onChange={(e) => setField('hsnCode', e.target.value)} placeholder="8302" />
+              </div>
+              <div className="form-group">
+                <label className="form-label" htmlFor="p-bc">Barcode</label>
+                <input id="p-bc" className="form-input mono" value={form.barcode} onChange={(e) => setField('barcode', e.target.value)} placeholder="Scan or type" />
+              </div>
+            </div>
+            {coatings.length > 0 && (
+              <div className="form-group" style={{ marginTop: 14 }}>
+                <label className="form-label">Coating</label>
+                <div className="chip-row">
+                  <button type="button" className={`chip ${!form.coatingTypeId ? 'active' : ''}`} onClick={() => setField('coatingTypeId', '')}>None</button>
+                  {coatings.map((c) => (
+                    <button key={c.id} type="button" className={`chip ${form.coatingTypeId === c.id ? 'active' : ''}`} onClick={() => setField('coatingTypeId', c.id)}>{c.name}</button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+
+          <section className="form-section">
+            <div className="form-section-head">
+              <div className="form-section-title">Photos</div>
+              <div className="form-section-desc">Up to 10 each · auto-compressed</div>
+            </div>
+            <ImageUploadGrid label="Product photos" existingImgs={editProduct?.productImages || []} removedIdxs={removedProductIdxs}
+              newFiles={newProductFiles} onRemoveExisting={(i) => removeExistingImg(i, 'product')} onRemoveNew={(i) => removeNewImg(i, 'product')}
+              onAdd={() => productImgRef.current.click()} total={totalProductImgs} />
+            <input ref={productImgRef} type="file" accept="image/*" multiple hidden onChange={(e) => addFiles(e, 'product')} />
+            <div style={{ marginTop: 16 }}>
+              <ImageUploadGrid label="Design drawings" existingImgs={editProduct?.designImages || []} removedIdxs={removedDesignIdxs}
+                newFiles={newDesignFiles} onRemoveExisting={(i) => removeExistingImg(i, 'design')} onRemoveNew={(i) => removeNewImg(i, 'design')}
+                onAdd={() => designImgRef.current.click()} total={totalDesignImgs} />
+              <input ref={designImgRef} type="file" accept="image/*" multiple hidden onChange={(e) => addFiles(e, 'design')} />
+            </div>
+          </section>
+
+          <section className="form-section">
+            <div className="form-section-head"><div className="form-section-title">Details</div></div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="form-group">
+                <label className="form-label" htmlFor="p-spec">Specifications</label>
+                <textarea id="p-spec" className="form-textarea" rows={3} value={form.specifications} onChange={(e) => setField('specifications', e.target.value)} placeholder="Dimensions, material, finish…" />
+              </div>
+              <div className="form-group">
+                <label className="form-label" htmlFor="p-desc">Description</label>
+                <textarea id="p-desc" className="form-textarea" rows={3} value={form.description} onChange={(e) => setField('description', e.target.value)} placeholder="Short description for staff and customers" />
+              </div>
+            </div>
+          </section>
+        </form>
+      </Drawer>
     </div>
   );
 }
 
-// ─── Helper components ─────────────────────────────────────
+// ─── Pieces ───────────────────────────────────────────────
 
-function Section({ title, children }) {
+function ProductCard({ p, onOpen, actions }) {
+  const status = getStockStatus(p.currentStock, p.minStock);
+  const thumb = p.productImages?.[0] || p.designImages?.[0];
   return (
-    <div>
-      <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 12, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-        {title}
+    <div className="prod-card" onClick={onOpen} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && onOpen()}>
+      <div className="prod-card-media">
+        {thumb ? <img src={thumb} alt="" loading="lazy" /> : <Package size={30} />}
+        <span className={`badge badge-dot ${status.className} prod-card-status`}>{status.label}</span>
       </div>
-      {children}
+      <div className="prod-card-body">
+        <div className="prod-card-top">
+          <div style={{ minWidth: 0 }}>
+            <div className="prod-name truncate">{p.name}</div>
+            <div className="prod-meta truncate">{[p.partNumber, p.company].filter(Boolean).join(' · ') || p.category?.name || '—'}</div>
+          </div>
+          <div onClick={(e) => e.stopPropagation()}><ActionMenu items={actions} /></div>
+        </div>
+        <div className="prod-card-foot">
+          <div>
+            <div className="prod-card-price">{formatCurrency(p.price)}</div>
+            <div className="prod-gst">+{parseFloat(p.gstPercent)}% GST</div>
+          </div>
+          <div style={{ textAlign: 'right' }}>
+            <div className="prod-card-stock">{formatNumber(p.currentStock)} <span>{p.unit}</span></div>
+            {p.location && <div className="prod-gst">{p.location}</div>}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Pager({ page, totalPages, total, onPage, standalone }) {
+  if (total <= PAGE_SIZE) return null;
+  const from = (page - 1) * PAGE_SIZE + 1;
+  const to = Math.min(page * PAGE_SIZE, total);
+  return (
+    <div className="pager" style={standalone ? { borderTop: 'none', padding: '16px 0 0' } : undefined}>
+      <span>Showing <strong style={{ color: 'var(--text-primary)' }}>{from}–{to}</strong> of {formatNumber(total)}</span>
+      <div className="pager-buttons">
+        <button className="btn btn-secondary btn-sm" disabled={page <= 1} onClick={() => onPage(page - 1)}><ChevronLeft size={15} /> Prev</button>
+        <button className="btn btn-secondary btn-sm" disabled={page >= totalPages} onClick={() => onPage(page + 1)}>Next <ChevronRight size={15} /></button>
+      </div>
+    </div>
+  );
+}
+
+function ProductsSkeleton({ view }) {
+  if (view === 'grid') {
+    return (
+      <div className="prod-grid">
+        {[...Array(8)].map((_, i) => (
+          <div key={i} className="prod-card"><div className="skeleton" style={{ aspectRatio: '4/3', borderRadius: 0 }} />
+            <div style={{ padding: 14 }}><div className="skeleton" style={{ height: 14, width: '70%', marginBottom: 8 }} /><div className="skeleton" style={{ height: 12, width: '40%' }} /></div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+  return (
+    <div className="table-wrapper">
+      {[...Array(8)].map((_, i) => (
+        <div key={i} style={{ display: 'flex', gap: 12, alignItems: 'center', padding: '14px 16px', borderTop: i ? '1px solid var(--border)' : 'none' }}>
+          <div className="skeleton" style={{ width: 40, height: 40, borderRadius: 9 }} />
+          <div style={{ flex: 1 }}><div className="skeleton" style={{ height: 13, width: '35%', marginBottom: 7 }} /><div className="skeleton" style={{ height: 11, width: '20%' }} /></div>
+          <div className="skeleton hide-mobile" style={{ height: 13, width: 80 }} />
+          <div className="skeleton" style={{ height: 13, width: 50 }} />
+        </div>
+      ))}
     </div>
   );
 }
@@ -564,38 +605,25 @@ function Section({ title, children }) {
 function ImageUploadGrid({ label, existingImgs, removedIdxs, newFiles, onRemoveExisting, onRemoveNew, onAdd, total }) {
   return (
     <div className="form-group">
-      <label className="form-label" style={{ marginBottom: 10 }}>
-        {label}
-        <span style={{ color: 'var(--text-muted)', fontWeight: 400, marginLeft: 8 }}>
-          ({total} added, up to 10)
-        </span>
-      </label>
+      <label className="form-label">{label} <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>· {total}/10</span></label>
       <div className="multi-image-grid">
-        {/* Existing images from DB */}
         {existingImgs.map((src, i) => !removedIdxs.has(i) && (
           <div key={`e-${i}`} className="multi-image-item">
-            <img src={src} alt={`img-${i}`} />
-            <button type="button" className="multi-image-remove" onClick={() => onRemoveExisting(i)}>
-              <X size={10} />
-            </button>
+            <img src={src} alt="" />
+            <button type="button" className="multi-image-remove" onClick={() => onRemoveExisting(i)} aria-label="Remove image"><X size={11} /></button>
           </div>
         ))}
-        {/* New uploads */}
         {newFiles.map(({ preview }, i) => (
           <div key={`n-${i}`} className="multi-image-item new">
-            <img src={preview} alt={`new-${i}`} />
-            <button type="button" className="multi-image-remove" onClick={() => onRemoveNew(i)}>
-              <X size={10} />
-            </button>
+            <img src={preview} alt="" />
+            <button type="button" className="multi-image-remove" onClick={() => onRemoveNew(i)} aria-label="Remove image"><X size={11} /></button>
             <div className="multi-image-new-badge">NEW</div>
           </div>
         ))}
-        {/* Add button */}
         {total < 10 && (
-          <div className="multi-image-add" onClick={onAdd}>
-            <ImagePlus size={20} />
-            <span>Add</span>
-          </div>
+          <button type="button" className="multi-image-add" onClick={onAdd}>
+            <ImagePlus size={20} /><span>Add</span>
+          </button>
         )}
       </div>
     </div>
