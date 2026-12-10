@@ -2,7 +2,7 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const prisma = require('../config/prisma');
 const { asyncHandler } = require('../middleware/error.middleware');
-const { authenticate, authorize } = require('../middleware/auth.middleware');
+const { authenticate, authorize, forgetUser } = require('../middleware/auth.middleware');
 const { logAudit, safeUser } = require('../utils/audit');
 
 const ROLES = ['ADMIN', 'MANAGER', 'WAREHOUSE_STAFF', 'ACCOUNTANT', 'SALES_STAFF', 'STAFF'];
@@ -31,6 +31,7 @@ router.put('/:id', authenticate, authorize('ADMIN'), asyncHandler(async (req, re
     data.password = await bcrypt.hash(password, 12);
     data.refreshToken = null; // force re-login everywhere after a password change
   }
+  forgetUser(req.params.id);
   const user = await prisma.user.update({
     where: { id: req.params.id },
     data,
@@ -42,6 +43,7 @@ router.put('/:id', authenticate, authorize('ADMIN'), asyncHandler(async (req, re
 
 router.delete('/:id', authenticate, authorize('ADMIN'), asyncHandler(async (req, res) => {
   if (req.params.id === req.user.id) return res.status(400).json({ error: 'You cannot deactivate your own account.' });
+  forgetUser(req.params.id);
   await prisma.user.update({ where: { id: req.params.id }, data: { isActive: false, refreshToken: null } });
   logAudit(req, 'DELETE', 'users', req.params.id);
   res.json({ message: 'User deactivated.' });

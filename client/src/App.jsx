@@ -2,39 +2,49 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import { useAuthStore } from './store/authStore';
 import { useThemeStore } from './store/themeStore';
-import { useEffect } from 'react';
+import { useEffect, lazy, Suspense } from 'react';
 import { renewSession } from './utils/api';
 
 import Layout from './components/Layout/Layout';
 import TopLoadingBar from './components/Common/TopLoadingBar';
 import ErrorBoundary from './components/ErrorBoundary';
 import Login from './pages/Login';
-import Dashboard from './pages/Dashboard/Dashboard';
-import Products from './pages/Products/Products';
-import Categories from './pages/Categories/Categories';
-import Suppliers from './pages/Suppliers/Suppliers';
-import Customers from './pages/Customers/Customers';
-import Purchases from './pages/Purchases/Purchases';
-import Challans from './pages/Challans/Challans';
-import Invoices from './pages/Invoices/Invoices';
-import ViewChallan from './pages/Public/ViewChallan';
-import Inventory from './pages/Inventory/Inventory';
-import LowStock from './pages/Inventory/LowStock';
-import Adjustments from './pages/Inventory/Adjustments';
-import Reports from './pages/Reports/Reports';
-import Users from './pages/Users/Users';
-import Settings from './pages/Settings';
-import Audit from './pages/Audit';
-import AttendanceDashboard from './pages/Attendance/AttendanceDashboard';
-import AttendanceReport from './pages/Attendance/AttendanceReport';
-import Employees from './pages/Attendance/Employees';
-import DeviceSettings from './pages/Attendance/DeviceSettings';
-import ProductPublicPage from './pages/Products/ProductPublicPage';
-import DownloadApp from './pages/DownloadApp/DownloadApp';
-import Complaints from './pages/Complaints/Complaints';
-import PurchaseBills from './pages/PurchaseBills/PurchaseBills';
-import Accounts from './pages/Accounts/Accounts';
-import DayBook from './pages/Accounts/DayBook';
+const loadDashboard = () => import('./pages/Dashboard/Dashboard');
+const loadProducts = () => import('./pages/Products/Products');
+const Dashboard = lazy(loadDashboard);
+const Products = lazy(loadProducts);
+const Categories = lazy(() => import('./pages/Categories/Categories'));
+const Suppliers = lazy(() => import('./pages/Suppliers/Suppliers'));
+const Customers = lazy(() => import('./pages/Customers/Customers'));
+const Purchases = lazy(() => import('./pages/Purchases/Purchases'));
+const Challans = lazy(() => import('./pages/Challans/Challans'));
+const Invoices = lazy(() => import('./pages/Invoices/Invoices'));
+const ViewChallan = lazy(() => import('./pages/Public/ViewChallan'));
+const Inventory = lazy(() => import('./pages/Inventory/Inventory'));
+const LowStock = lazy(() => import('./pages/Inventory/LowStock'));
+const Adjustments = lazy(() => import('./pages/Inventory/Adjustments'));
+const Reports = lazy(() => import('./pages/Reports/Reports'));
+const Users = lazy(() => import('./pages/Users/Users'));
+const Settings = lazy(() => import('./pages/Settings'));
+const Audit = lazy(() => import('./pages/Audit'));
+const AttendanceDashboard = lazy(() => import('./pages/Attendance/AttendanceDashboard'));
+const AttendanceReport = lazy(() => import('./pages/Attendance/AttendanceReport'));
+const Employees = lazy(() => import('./pages/Attendance/Employees'));
+const DeviceSettings = lazy(() => import('./pages/Attendance/DeviceSettings'));
+const ProductPublicPage = lazy(() => import('./pages/Products/ProductPublicPage'));
+const DownloadApp = lazy(() => import('./pages/DownloadApp/DownloadApp'));
+const Complaints = lazy(() => import('./pages/Complaints/Complaints'));
+const PurchaseBills = lazy(() => import('./pages/PurchaseBills/PurchaseBills'));
+const Accounts = lazy(() => import('./pages/Accounts/Accounts'));
+const DayBook = lazy(() => import('./pages/Accounts/DayBook'));
+
+const PageLoading = () => <div className="page-loading" role="status" aria-label="Loading"><span className="spinner" /></div>;
+
+// Warm up the most used pages after the first screen shows.
+if (typeof window !== 'undefined') {
+  const warm = () => { loadDashboard().catch(() => {}); loadProducts().catch(() => {}); };
+  window.requestIdleCallback ? window.requestIdleCallback(warm) : setTimeout(warm, 2000);
+}
 
 const ProtectedRoute = ({ children }) => {
   const { user } = useAuthStore();
@@ -76,6 +86,7 @@ export default function App() {
             error: { iconTheme: { primary: 'var(--red)', secondary: 'var(--bg-card)' } },
           }}
         />
+        <Suspense fallback={<PageLoading />}>
         <Routes>
           <Route path="/login" element={<Login />} />
           <Route path="/view-challan/:id" element={<ViewChallan />} />
@@ -109,6 +120,7 @@ export default function App() {
           <Route path="/p/:id" element={<ProductPublicPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        </Suspense>
       </BrowserRouter>
     </ErrorBoundary>
   );

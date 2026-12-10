@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, Suspense } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence } from 'framer-motion';
 import Sidebar from './Sidebar';
@@ -83,7 +83,9 @@ export default function Layout() {
               </div>
             )}
             <AnimatePresence mode="wait">
-              <Outlet key={pathname + search} />
+              <Suspense fallback={<div className="page-loading" role="status" aria-label="Loading page"><span className="spinner" /></div>}>
+                <Outlet key={pathname + search} />
+              </Suspense>
             </AnimatePresence>
           </div>
         </main>

@@ -122,7 +122,7 @@ export default function Invoices() {
                         </td>
                         <td className="hide-mobile" onClick={(e) => e.stopPropagation()}>
                           <button className="btn btn-ghost btn-icon btn-sm" title="Print" aria-label={`Print ${r.invoiceNo}`}
-                            onClick={async () => { const { data: inv } = await api.get(`/invoices/${r.id}`); printInvoice(inv, ['original']); }}><Printer size={15} /></button>
+                            onClick={() => printInvoice(() => api.get(`/invoices/${r.id}`).then((x) => x.data), ['original'])}><Printer size={15} /></button>
                         </td>
                       </tr>
                     ))}

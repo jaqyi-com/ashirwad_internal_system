@@ -14,5 +14,8 @@
     "api/index.js": {
       "maxDuration": 60
     }
-  }
+  },
+  "regions": [
+    "cle1"
+  ]
 }

@@ -1,6 +1,22 @@
 const jwt = require('jsonwebtoken');
 const prisma = require('../config/prisma');
 
+// Who's signed in, remembered briefly per server instance to skip one database trip per request.
+const USER_TTL_MS = 30_000;
+const users = new Map(); // userId → { at, user }
+const findUser = async (id) => {
+  const hit = users.get(id);
+  if (hit && Date.now() - hit.at < USER_TTL_MS) return hit.user;
+  const user = await prisma.user.findUnique({
+    where: { id },
+    select: { id: true, name: true, email: true, role: true, isActive: true },
+  });
+  if (users.size > 500) users.clear();
+  users.set(id, { at: Date.now(), user });
+  return user;
+};
+const forgetUser = (id) => users.delete(id);
+
 const authenticate = async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
@@ -11,10 +27,7 @@ const authenticate = async (req, res, next) => {
     const token = authHeader.split(' ')[1];
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
-    const user = await prisma.user.findUnique({
-      where: { id: decoded.userId },
-      select: { id: true, name: true, email: true, role: true, isActive: true },
-    });
+    const user = await findUser(decoded.userId);
 
     if (!user || !user.isActive) {
       return res.status(401).json({ error: 'User not found or inactive.' });
@@ -34,4 +47,4 @@ const authorize = (...roles) => (req, res, next) => {
   next();
 };
 
-module.exports = { authenticate, authorize };
+module.exports = { authenticate, authorize, forgetUser };
