@@ -9,7 +9,7 @@ const features = [
   { icon: Package,      label: 'Products',     desc: 'Full inventory with search & details' },
   { icon: TrendingUp,   label: 'Sales',        desc: 'View and manage sale orders' },
   { icon: ShoppingCart, label: 'Purchases',    desc: 'Purchase orders & supplier info' },
-  { icon: BarChart2,    label: 'AI Assistant', desc: 'Real-time stock & sales voice bot' },
+  { icon: BarChart2,    label: 'Dashboard',    desc: 'Stock value, low stock & daily totals' },
 ];
 
 const steps = [

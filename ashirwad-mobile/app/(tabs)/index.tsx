@@ -15,6 +15,9 @@ import { useTheme } from '../../store/themeStore';
 import StatCard from '../../components/StatCard';
 import ListItem from '../../components/ListItem';
 import ChatbotModal from '../../components/ChatbotModal';
+
+// Ashirwad AI is switched off for now; set to true to bring it back.
+const SHOW_AI = false;
 import { Radius, Spacing, Shadows } from '../../constants/Colors';
 
 const fmt = (n: number) => n?.toLocaleString('en-IN') ?? '0';
@@ -125,6 +128,7 @@ export default function DashboardScreen() {
         </View>
 
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          {SHOW_AI && (
           <TouchableOpacity
             onPress={() => setChatbotVisible(true)}
             style={[
@@ -141,6 +145,7 @@ export default function DashboardScreen() {
             </LinearGradient>
             <Text style={[styles.aiTopText, { color: colors.accentLight }]}>Ask AI</Text>
           </TouchableOpacity>
+          )}
 
           <TouchableOpacity
             onPress={() => router.push('/(tabs)/more')}
@@ -208,6 +213,7 @@ export default function DashboardScreen() {
         </MotiView>
 
         {/* ── AI Inventory Assistant Interactive Banner ── */}
+        {SHOW_AI && (
         <TouchableOpacity
           onPress={() => setChatbotVisible(true)}
           activeOpacity={0.85}
@@ -247,6 +253,7 @@ export default function DashboardScreen() {
             <Feather name="chevron-right" size={18} color={colors.accentLight} />
           </LinearGradient>
         </TouchableOpacity>
+        )}
 
         {/* ── Quick Actions ── */}
         <View style={styles.sectionHeaderRow}>
@@ -350,7 +357,7 @@ export default function DashboardScreen() {
 
       {/* ── AI Chatbot Modal ── */}
       <ChatbotModal
-        visible={chatbotVisible}
+        visible={SHOW_AI && chatbotVisible}
         onClose={() => setChatbotVisible(false)}
         onSelectProduct={(term) => router.push({ pathname: '/(tabs)/products', params: { search: term } })}
       />

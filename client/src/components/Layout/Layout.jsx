@@ -6,6 +6,9 @@ import Header from './Header';
 import MobileBottomNav from './MobileBottomNav';
 import CommandPalette from './CommandPalette';
 import AIChatbot from '../Chatbot/AIChatbot';
+
+// Ashirwad AI is switched off for now; set to true to bring it back.
+const SHOW_AI = false;
 import { useAuthStore } from '../../store/authStore';
 import { findPage } from './navConfig';
 
@@ -88,7 +91,7 @@ export default function Layout() {
 
       <MobileBottomNav onMore={() => setMobileOpen(true)} />
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onLogout={handleLogout} />
-      <AIChatbot />
+      {SHOW_AI && <AIChatbot />}
     </div>
   );
 }
