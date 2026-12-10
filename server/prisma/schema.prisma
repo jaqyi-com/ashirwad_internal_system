@@ -137,8 +137,8 @@ model Product {
   minStock       Int         @default(0)
   currentStock   Int         @default(0)
   unit           String      @default("pcs")
-  productImages  String[]    // Array of base64 data URIs
-  designImages   String[]    // Array of base64 data URIs
+  productImages  String[]    // Image URLs, in display order (files live in product_images)
+  designImages   String[]    // Image URLs, in display order (files live in product_images)
   coatingTypeId  String?
   coatingType    CoatingType? @relation(fields: [coatingTypeId], references: [id])
   barcode        String?
@@ -152,8 +152,25 @@ model Product {
   purchaseOrderItems    PurchaseOrderItem[]
   saleItems             SaleItem[]
   stockAdjustments      StockAdjustment[]
+  images                ProductImage[]
 
   @@map("products")
+}
+
+// Product photos and design drawings, stored in the database.
+// Product.productImages / designImages hold their URLs (/api/products/images/<id>) in display order.
+model ProductImage {
+  id        String   @id @default(cuid())
+  productId String
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  kind      String   // "product" | "design"
+  mimeType  String
+  size      Int
+  data      Bytes
+  createdAt DateTime @default(now())
+
+  @@index([productId])
+  @@map("product_images")
 }
 
 // ─────────────────────────────────────────────

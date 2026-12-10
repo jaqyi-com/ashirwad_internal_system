@@ -5,14 +5,14 @@ const { asyncHandler } = require('../middleware/error.middleware');
 const { authenticate, authorize } = require('../middleware/auth.middleware');
 const { pageParams } = require('../utils/stock');
 const { logAudit } = require('../utils/audit');
-const { uploadToGoogleDrive } = require('../utils/googleDrive');
+const { MAX_IMAGE_BYTES, saveImage, resolveImageList, pruneImages } = require('../utils/productImages');
 
 const router = express.Router();
 
 // Image-only upload middleware (used only on the images sub-route)
 const imageUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024 }, // 5 MB per file
+  limits: { fileSize: MAX_IMAGE_BYTES }, // 5 MB per file
   fileFilter: (req, file, cb) => {
     if (file.mimetype.startsWith('image/')) cb(null, true);
     else cb(new Error('Only image files allowed'), false);
@@ -22,22 +22,6 @@ const imageUpload = multer({
   { name: 'designImages',  maxCount: 10 },
 ]);
 
-const processImages = async (files, subfolderName = null) => {
-  if (!files || files.length === 0) return [];
-  const results = [];
-  for (const f of files) {
-    const ext = f.mimetype.split('/')[1] || 'jpg';
-    const fileName = `img_${Date.now()}_${Math.floor(Math.random()*1000)}.${ext}`;
-    const url = await uploadToGoogleDrive(f.buffer, fileName, f.mimetype, subfolderName);
-    if (url && !url.startsWith('ERROR_')) {
-      results.push(url);
-    } else {
-      throw new Error(`Google Drive Upload Failed: ${url || 'Unknown error'}`);
-    }
-  }
-  return results;
-};
-
 const parseIndexArray = (val) => {
   if (!val) return [];
   try {
@@ -45,6 +29,23 @@ const parseIndexArray = (val) => {
     return Array.isArray(p) ? p.filter(x => Number.isInteger(x)) : [];
   } catch { return []; }
 };
+
+// ─── GET /api/products/images/:imageId  (public: <img> tags and the QR page can't send a token) ─
+router.get('/images/:imageId', asyncHandler(async (req, res) => {
+  const img = await prisma.productImage.findUnique({
+    where: { id: req.params.imageId },
+    select: { data: true, mimeType: true, size: true },
+  });
+  if (!img) return res.status(404).json({ error: 'Image not found.' });
+  res.set({
+    'Content-Type': img.mimeType,
+    'Content-Length': img.size,
+    // Ids are random and an image never changes, so browsers and phones can keep it forever.
+    'Cache-Control': 'public, max-age=31536000, immutable',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  res.end(Buffer.from(img.data));
+}));
 
 // ─── GET /api/products ─────────────────────
 router.get('/', authenticate, asyncHandler(async (req, res) => {
@@ -113,30 +114,39 @@ router.post('/', authenticate, asyncHandler(async (req, res) => {
 
   if (!name?.trim()) return res.status(400).json({ error: 'Product name is required.' });
 
-  const product = await prisma.product.create({
-    data: {
-      name:          name.trim(),
-      partNumber:    partNumber    || null,
-      description:   description   || null,
-      specifications: specifications || null,
-      categoryId:    categoryId    || null,
-      company:       company       || null,
-      supplierId:    supplierId    || null,
-      location:      location      || null,
-      price:         parseFloat(price)         || 0,
-      purchasePrice: parseFloat(purchasePrice) || 0,
-      gstPercent:    parseFloat(gstPercent)    || 18,
-      minStock:      0,
-      currentStock:  parseInt(currentStock)   || 0,
-      unit:          unit || 'pcs',
-      productImages: Array.isArray(productImages) ? productImages : [],
-      designImages:  Array.isArray(designImages)  ? designImages  : [],
-      coatingTypeId: coatingTypeId || null,
-      barcode:       barcode       || null,
-      hsnCode:       hsnCode       || null,
-    },
-    include: { category: true, supplier: true, coatingType: true },
-  });
+  // One transaction, so a rejected image doesn't leave a half-made product behind.
+  // Images sent inline (the mobile app sends data URIs) are stored in product_images.
+  const product = await prisma.$transaction(async (tx) => {
+    const created = await tx.product.create({
+      data: {
+        name:          name.trim(),
+        partNumber:    partNumber    || null,
+        description:   description   || null,
+        specifications: specifications || null,
+        categoryId:    categoryId    || null,
+        company:       company       || null,
+        supplierId:    supplierId    || null,
+        location:      location      || null,
+        price:         parseFloat(price)         || 0,
+        purchasePrice: parseFloat(purchasePrice) || 0,
+        gstPercent:    parseFloat(gstPercent)    || 18,
+        minStock:      0,
+        currentStock:  parseInt(currentStock)   || 0,
+        unit:          unit || 'pcs',
+        coatingTypeId: coatingTypeId || null,
+        barcode:       barcode       || null,
+        hsnCode:       hsnCode       || null,
+      },
+    });
+    return tx.product.update({
+      where: { id: created.id },
+      data: {
+        productImages: await resolveImageList(tx, created.id, 'product', productImages),
+        designImages:  await resolveImageList(tx, created.id, 'design', designImages),
+      },
+      include: { category: true, supplier: true, coatingType: true },
+    });
+  }, { timeout: 30000 });
 
   if (parseInt(currentStock) > 0) {
     await prisma.inventoryTransaction.create({
@@ -166,19 +176,17 @@ router.post('/:id/images', authenticate, imageUpload, asyncHandler(async (req, r
   const keptProduct = (existing.productImages || []).filter((_, i) => !removePIdx.includes(i));
   const keptDesign  = (existing.designImages  || []).filter((_, i) => !removeDIdx.includes(i));
 
-  const subfolderName = `${existing.name}`.replace(/[^a-zA-Z0-9 -]/g, '').trim();
-
-  const newProductUris = await processImages(req.files?.productImages, subfolderName);
-  const newDesignUris  = await processImages(req.files?.designImages, subfolderName);
-
-  const productImages = [...keptProduct, ...newProductUris];
-  const designImages  = [...keptDesign,  ...newDesignUris];
-
-  const product = await prisma.product.update({
-    where: { id: req.params.id },
-    data: { productImages, designImages },
-    include: { category: true, supplier: true, coatingType: true },
-  });
+  const product = await prisma.$transaction(async (tx) => {
+    const save = (files, kind) => Promise.all((files || []).map((f) => saveImage(tx, existing.id, kind, f.buffer, f.mimetype)));
+    const productImages = [...keptProduct, ...(await save(req.files?.productImages, 'product'))];
+    const designImages  = [...keptDesign,  ...(await save(req.files?.designImages, 'design'))];
+    await pruneImages(tx, existing.id, productImages, designImages);
+    return tx.product.update({
+      where: { id: existing.id },
+      data: { productImages, designImages },
+      include: { category: true, supplier: true, coatingType: true },
+    });
+  }, { timeout: 30000 });
 
   res.json(product);
 }));
@@ -197,30 +205,37 @@ router.put('/:id', authenticate, asyncHandler(async (req, res) => {
     productImages, designImages,
   } = req.body;
 
-  const product = await prisma.product.update({
-    where: { id: req.params.id },
-    data: {
-      name:          name?.trim()    || existing.name,
-      partNumber:    partNumber    !== undefined ? partNumber    || null : existing.partNumber,
-      description:   description   !== undefined ? description   : existing.description,
-      specifications: specifications !== undefined ? specifications : existing.specifications,
-      categoryId:    categoryId    !== undefined ? categoryId    || null : existing.categoryId,
-      company:       company       !== undefined ? company       : existing.company,
-      supplierId:    supplierId    !== undefined ? supplierId    || null : existing.supplierId,
-      location:      location      !== undefined ? location      : existing.location,
-      price:         price         !== undefined ? parseFloat(price)         : existing.price,
-      purchasePrice: purchasePrice !== undefined ? parseFloat(purchasePrice) : existing.purchasePrice,
-      gstPercent:    gstPercent    !== undefined ? parseFloat(gstPercent)    : existing.gstPercent,
-      unit:          unit          || existing.unit,
-      coatingTypeId: coatingTypeId !== undefined ? coatingTypeId || null : existing.coatingTypeId,
-      barcode:       barcode       !== undefined ? barcode       : existing.barcode,
-      hsnCode:       hsnCode       !== undefined ? hsnCode       : existing.hsnCode,
-      ...(productImages !== undefined && { productImages: Array.isArray(productImages) ? productImages : [] }),
-      ...(designImages  !== undefined && { designImages:  Array.isArray(designImages)  ? designImages  : [] }),
-      ...(currentStock !== undefined && { currentStock: parseInt(currentStock) }),
-    },
-    include: { category: true, supplier: true, coatingType: true },
-  });
+  const product = await prisma.$transaction(async (tx) => {
+    const images = {};
+    if (productImages !== undefined) images.productImages = await resolveImageList(tx, existing.id, 'product', productImages);
+    if (designImages  !== undefined) images.designImages  = await resolveImageList(tx, existing.id, 'design', designImages);
+    if (productImages !== undefined || designImages !== undefined) {
+      await pruneImages(tx, existing.id, images.productImages ?? existing.productImages, images.designImages ?? existing.designImages);
+    }
+    return tx.product.update({
+      where: { id: req.params.id },
+      data: {
+        ...images,
+        name:          name?.trim()    || existing.name,
+        partNumber:    partNumber    !== undefined ? partNumber    || null : existing.partNumber,
+        description:   description   !== undefined ? description   : existing.description,
+        specifications: specifications !== undefined ? specifications : existing.specifications,
+        categoryId:    categoryId    !== undefined ? categoryId    || null : existing.categoryId,
+        company:       company       !== undefined ? company       : existing.company,
+        supplierId:    supplierId    !== undefined ? supplierId    || null : existing.supplierId,
+        location:      location      !== undefined ? location      : existing.location,
+        price:         price         !== undefined ? parseFloat(price)         : existing.price,
+        purchasePrice: purchasePrice !== undefined ? parseFloat(purchasePrice) : existing.purchasePrice,
+        gstPercent:    gstPercent    !== undefined ? parseFloat(gstPercent)    : existing.gstPercent,
+        unit:          unit          || existing.unit,
+        coatingTypeId: coatingTypeId !== undefined ? coatingTypeId || null : existing.coatingTypeId,
+        barcode:       barcode       !== undefined ? barcode       : existing.barcode,
+        hsnCode:       hsnCode       !== undefined ? hsnCode       : existing.hsnCode,
+        ...(currentStock !== undefined && { currentStock: parseInt(currentStock) }),
+      },
+      include: { category: true, supplier: true, coatingType: true },
+    });
+  }, { timeout: 30000 });
 
   // Record adjustment transaction if stock changed
   if (currentStock !== undefined && parseInt(currentStock) !== existing.currentStock) {
