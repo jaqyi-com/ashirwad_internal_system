@@ -1,7 +1,7 @@
 import axios from 'axios';
 import * as SecureStore from 'expo-secure-store';
 
-const BASE_URL = 'https://ashirwad-ims-api.vercel.app/api';
+export const BASE_URL = 'https://ashirwad-ims-api.vercel.app/api';
 
 const api = axios.create({
   baseURL: BASE_URL,

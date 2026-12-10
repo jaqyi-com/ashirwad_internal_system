@@ -22,6 +22,7 @@ interface MenuRow {
 export default function MoreScreen() {
   const { user, logout } = useAuth();
   const { colors, isDark, toggleTheme } = useTheme();
+  const canSeeBills = ['ADMIN', 'MANAGER', 'ACCOUNTANT'].includes(user?.role ?? '');
 
   const handleLogout = () => {
     Alert.alert('Sign Out', 'Are you sure you want to sign out?', [
@@ -57,12 +58,13 @@ export default function MoreScreen() {
       ],
     },
     {
-      title: 'Logistics & HR',
+      title: 'Purchasing, Logistics & HR',
       iconColor: '#f59e0b',
       iconBg: 'rgba(245,158,11,0.12)',
       rows: [
-        { icon: 'file-text', label: 'Delivery Challans', sub: 'Shipping & dispatch manifests', onPress: () => router.push('/more/challans') },
-        { icon: 'message-square', label: 'Complaints', sub: 'Quality issues & customer tickets', onPress: () => router.push('/more/complaints') },
+        ...(canSeeBills ? [{ icon: 'file-text', label: 'Purchase Bills', sub: 'Bills from WhatsApp, read by AI', onPress: () => router.push('/more/purchase-bills') }] : []),
+        { icon: 'truck', label: 'Delivery Challans', sub: 'Shipping & dispatch manifests', onPress: () => router.push('/more/challans') },
+        { icon: 'message-square', label: 'Complaints', sub: 'Past WhatsApp support tickets', onPress: () => router.push('/more/complaints') },
         { icon: 'clock', label: 'Attendance', sub: 'Biometric device & punch logs', onPress: () => router.push('/more/attendance') },
       ],
     },
@@ -202,7 +204,7 @@ export default function MoreScreen() {
 
         {/* Footer Build Tag */}
         <View style={styles.footer}>
-          <Text style={[styles.version, { color: colors.textMuted }]}>Ashirwad IMS v1.0.1 (Build 2)</Text>
+          <Text style={[styles.version, { color: colors.textMuted }]}>Ashirwad IMS v1.1.0 (Build 6)</Text>
           <Text style={[styles.buildSub, { color: colors.textMuted }]}>Enterprise Cloud Synced</Text>
         </View>
       </ScrollView>

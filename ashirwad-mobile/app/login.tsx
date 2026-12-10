@@ -96,7 +96,7 @@ export default function LoginScreen() {
                 onChangeText={setEmail}
                 onFocus={() => setEmailFocused(true)}
                 onBlur={() => setEmailFocused(false)}
-                placeholder="admin@ashirwad.com"
+                placeholder="you@company.com"
                 placeholderTextColor={colors.textMuted}
                 keyboardType="email-address"
                 autoCapitalize="none"
