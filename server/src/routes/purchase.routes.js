@@ -9,6 +9,7 @@ const { logAudit } = require('../utils/audit');
 
 const PO_STATUSES = ['DRAFT', 'PENDING', 'APPROVED', 'PARTIALLY_RECEIVED', 'RECEIVED', 'CANCELLED'];
 
+const { withPayInfo, payInfo, ENTRY_INCLUDE, decorate } = require('../services/account.service');
 const router = express.Router();
 
 // GET /api/purchases
@@ -29,7 +30,7 @@ router.get('/', authenticate, asyncHandler(async (req, res) => {
     }),
     prisma.purchaseOrder.count({ where }),
   ]);
-  res.json({ orders, total, page, totalPages: Math.ceil(total / limit) });
+  res.json({ orders: await withPayInfo(orders, { field: 'purchaseOrderId', type: 'PAYMENT' }), total, page, totalPages: Math.ceil(total / limit) });
 }));
 
 // GET /api/purchases/:id
@@ -39,7 +40,11 @@ router.get('/:id', authenticate, asyncHandler(async (req, res) => {
     include: { supplier: true, items: { include: { product: { include: { category: true } } } }, createdBy: { select: { name: true } } },
   });
   if (!order) return res.status(404).json({ error: 'Purchase order not found.' });
-  res.json(order);
+  const payments = await prisma.accountEntry.findMany({
+    where: { purchaseOrderId: order.id }, include: ENTRY_INCLUDE, orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
+  });
+  const paid = payments.reduce((a, e) => a + Number(e.amount), 0);
+  res.json({ ...order, payments: payments.map(decorate), ...payInfo(order.totalAmount, paid) });
 }));
 
 // POST /api/purchases

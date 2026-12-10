@@ -3,13 +3,15 @@ import api from '../../utils/api';
 import { formatCurrency, formatDate, formatDateTime, getStatusBadge, escapeHtml } from '../../utils/helpers';
 import {
   Plus, Trash2, Eye, Edit2, Search, Printer, ClipboardList, X, FileText, SearchX,
-  Phone, Mail, MapPin, AlertTriangle, User,
+  Phone, Mail, MapPin, AlertTriangle, User, ArrowDownLeft,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import ChallanPrintView from '../../components/Sales/ChallanPrintView';
 import Drawer from '../../components/Common/Drawer';
 import Combobox from '../../components/Common/Combobox';
 import ActionMenu from '../../components/Common/ActionMenu';
+import VoucherDrawer from '../Accounts/VoucherDrawer';
+import { useAuthStore } from '../../store/authStore';
 import './Challans.css';
 
 const STATUSES = ['CONFIRMED', 'INVOICED', 'PAID', 'CANCELLED'];
@@ -27,6 +29,9 @@ export default function Challans() {
   const [search, setSearch]         = useState('');
 
   const [detail, setDetail]         = useState(null);
+  const [receipt, setReceipt]       = useState(null);
+  const role = useAuthStore((st) => st.user?.role);
+  const canReceive = ['ADMIN', 'MANAGER', 'ACCOUNTANT'].includes(role);
   const [showForm, setShowForm]     = useState(false);
   const [editingSale, setEditingSale] = useState(null);
   const [form, setForm]             = useState(EMPTY_FORM);
@@ -404,7 +409,15 @@ ${sale.notes ? `<div class="notes"><strong>Notes:</strong> ${escapeHtml(sale.not
           </>
         )}
       >
-        {detail && <ChallanDetail sale={detail} />}
+        {detail && <ChallanDetail sale={detail} onReceive={canReceive && detail.status !== 'CANCELLED' && num(detail.totalAmount) > num(detail.paidAmount)
+          ? () => setReceipt({ type: 'RECEIPT', for: 'sale', saleId: detail.id, amount: String(Math.round((num(detail.totalAmount) - num(detail.paidAmount)) * 100) / 100) })
+          : undefined} />}
+        {receipt && <VoucherDrawer preset={receipt} onClose={() => setReceipt(null)} onSaved={async () => {
+          // The receipt also updates the challan's paid amount on the server.
+          const { data } = await api.get(`/sales/${receipt.saleId}`).catch(() => ({ data: null }));
+          if (data) setDetail((d) => (d && d.id === data.id ? { ...d, paidAmount: data.paidAmount } : d));
+          load();
+        }} />}
       </Drawer>
 
       {/* ─── Create / edit drawer ─── */}
@@ -522,7 +535,7 @@ function StatMini({ label, value, sub, tone }) {
   );
 }
 
-function ChallanDetail({ sale }) {
+function ChallanDetail({ sale, onReceive }) {
   const c = sale.customer;
   const total = num(sale.totalAmount); const paid = num(sale.paidAmount);
   const pct = total > 0 ? Math.min(100, (paid / total) * 100) : 0;
@@ -549,6 +562,7 @@ function ChallanDetail({ sale }) {
           <div className="ch-box-line" style={{ marginTop: 8 }}>
             {pct >= 100 ? 'Fully paid' : `${formatCurrency(Math.max(0, total - paid))} outstanding`}
           </div>
+          {onReceive && <button type="button" className="btn btn-primary btn-sm" style={{ marginTop: 10 }} onClick={onReceive}><ArrowDownLeft size={14} /> Record receipt</button>}
         </div>
       </div>
 

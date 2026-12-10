@@ -1,7 +1,12 @@
 import { useState, useEffect } from 'react';
 import api from '../../utils/api';
 import { formatCurrency, formatDate, formatDateTime, getStatusBadge } from '../../utils/helpers';
-import { Plus, Search, Eye, X, Trash2, CheckCircle, Package } from 'lucide-react';
+import { Plus, Search, Eye, X, Trash2, CheckCircle, Package, ArrowUpRight, Loader2 } from 'lucide-react';
+import Drawer from '../../components/Common/Drawer';
+import PaymentsBox, { PayTag } from '../Accounts/PaymentsBox';
+import VoucherDrawer from '../Accounts/VoucherDrawer';
+import { useAuthStore } from '../../store/authStore';
+import '../Challans/Challans.css';
 import toast from 'react-hot-toast';
 
 const INITIAL_FORM = { supplierId: '', notes: '', expectedDate: '', items: [] };
@@ -14,6 +19,9 @@ export default function Purchases() {
   const [products, setProducts] = useState([]);
   const [showCreate, setShowCreate] = useState(false);
   const [viewOrder, setViewOrder] = useState(null);
+  const [voucher, setVoucher] = useState(null);
+  const role = useAuthStore((st) => st.user?.role);
+  const canPay = ['ADMIN', 'MANAGER', 'ACCOUNTANT'].includes(role);
   const [showReceive, setShowReceive] = useState(false);
   const [receiveOrder, setReceiveOrder] = useState(null);
   const [receivedQtys, setReceivedQtys] = useState({});
@@ -146,7 +154,7 @@ export default function Purchases() {
                   <td><span className="mono" style={{ fontWeight: 700 }}>{o.poNumber}</span></td>
                   <td>{o.supplier?.name || '—'}</td>
                   <td>{o.items?.length || 0} items</td>
-                  <td style={{ fontWeight: 600 }}>{formatCurrency(o.totalAmount)}</td>
+                  <td style={{ fontWeight: 600 }}>{formatCurrency(o.totalAmount)}{o.status !== 'CANCELLED' && Number(o.totalAmount) > 0 && <PayTag payStatus={o.payStatus} due={o.due} />}</td>
                   <td><span className={`badge ${getStatusBadge(o.status)}`}>{o.status?.replace('_', ' ')}</span></td>
                   <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>{formatDate(o.createdAt)}</td>
                   <td>
@@ -154,6 +162,11 @@ export default function Purchases() {
                       <button className="btn btn-secondary btn-sm" onClick={() => setViewOrder(o)}>
                         <Eye size={13} /> View
                       </button>
+                      {canPay && o.status !== 'CANCELLED' && o.due > 0 && (
+                        <button className="btn btn-secondary btn-sm" onClick={() => setVoucher({ preset: { type: 'PAYMENT', for: 'po', purchaseOrderId: o.id, amount: String(o.due) } })}>
+                          <ArrowUpRight size={13} /> Pay
+                        </button>
+                      )}
                       {(o.status === 'APPROVED' || o.status === 'PARTIALLY_RECEIVED') && (
                         <button className="btn btn-success btn-sm" onClick={() => openReceive(o)}>
                           <CheckCircle size={13} /> Receive
@@ -296,6 +309,57 @@ export default function Purchases() {
           </div>
         </div>
       )}
+
+      {viewOrder && <OrderDrawer id={viewOrder.id} canPay={canPay} onClose={() => setViewOrder(null)} onChanged={load} />}
+      {voucher && <VoucherDrawer preset={voucher.preset} onClose={() => setVoucher(null)} onSaved={load} />}
     </div>
+  );
+}
+
+function OrderDrawer({ id, canPay, onClose, onChanged }) {
+  const [o, setO] = useState(null);
+  const [voucher, setVoucher] = useState(null);
+  const fetchOrder = async () => {
+    try { setO((await api.get(`/purchases/${id}`)).data); }
+    catch { toast.error('Could not load order'); onClose(); }
+  };
+  useEffect(() => { fetchOrder(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  return (
+    <Drawer open onClose={onClose} width={720}
+      title={o ? <><span className="mono">{o.poNumber}</span><span className={`badge ${getStatusBadge(o.status)}`}>{o.status.replace('_', ' ')}</span></> : 'Loading…'}
+      subtitle={o && `${o.supplier?.name || 'Supplier'} · ordered ${formatDate(o.orderDate || o.createdAt)}${o.createdBy?.name ? ` by ${o.createdBy.name}` : ''}`}>
+      {!o ? <div style={{ display: 'grid', placeItems: 'center', height: 240 }}><Loader2 size={22} className="spin" /></div> : (
+        <>
+          <div className="ch-section-label" style={{ marginTop: 0 }}>Items</div>
+          <div className="ch-items">
+            {o.items.map((it) => (
+              <div key={it.id} className="ch-item">
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="ch-item-name">{it.product?.name}</div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{it.orderedQty} × {formatCurrency(it.unitPrice)} · received {it.receivedQty}</div>
+                </div>
+                <div className="ch-item-total">{formatCurrency(it.totalPrice)}</div>
+              </div>
+            ))}
+          </div>
+          <div className="ch-summary">
+            <div className="ch-summary-row"><span>Subtotal</span><span>{formatCurrency(o.subtotal)}</span></div>
+            <div className="ch-summary-row"><span>GST</span><span>{formatCurrency(o.gstAmount)}</span></div>
+            <div className="ch-summary-total"><span>Total</span><span>{formatCurrency(o.totalAmount)}</span></div>
+          </div>
+          {o.notes && <><div className="ch-section-label">Notes</div><div className="ch-notes">{o.notes}</div></>}
+          {o.status !== 'CANCELLED' && Number(o.totalAmount) > 0 && (
+            <>
+              <div className="ch-section-label">Payment</div>
+              <PaymentsBox total={o.totalAmount} paid={o.paid} due={o.due} payStatus={o.payStatus} payments={o.payments} disabled={!canPay}
+                onRecord={() => setVoucher({ preset: { type: 'PAYMENT', for: 'po', purchaseOrderId: o.id, amount: o.due > 0 ? String(o.due) : '' } })}
+                onOpen={canPay ? (entry) => setVoucher({ entry }) : undefined} />
+            </>
+          )}
+        </>
+      )}
+      {voucher && <VoucherDrawer entry={voucher.entry} preset={voucher.preset} onClose={() => setVoucher(null)} onSaved={() => { fetchOrder(); onChanged(); }} />}
+    </Drawer>
   );
 }

@@ -1,7 +1,7 @@
 import {
   LayoutDashboard, Package, Tags, Truck, ShoppingCart, Users, FileText, BarChart3,
   Settings, ArrowLeftRight, UserCheck, ClipboardList, FileSpreadsheet, History,
-  Fingerprint, UsersRound, MonitorSmartphone, Smartphone, MessageSquare, AlertTriangle, Receipt,
+  Fingerprint, UsersRound, MonitorSmartphone, Smartphone, MessageSquare, AlertTriangle, Receipt, Landmark, BookOpen,
 } from 'lucide-react';
 
 /**
@@ -39,6 +39,13 @@ export const NAV = [
       { label: 'Delivery Challans', path: '/challans', icon: FileSpreadsheet, subtitle: 'Challans and sale orders' },
       { label: 'Customers', path: '/customers', icon: UserCheck, subtitle: 'Customer accounts' },
       { label: 'Complaints', path: '/complaints', icon: MessageSquare, subtitle: 'Past WhatsApp support tickets' },
+    ],
+  },
+  {
+    section: 'Accounts',
+    items: [
+      { label: 'Bank & Cash', path: '/accounts', icon: Landmark, subtitle: 'Bank accounts, cash and balances', roles: ['ADMIN', 'MANAGER', 'ACCOUNTANT'] },
+      { label: 'Day Book', path: '/day-book', icon: BookOpen, subtitle: 'Payments, receipts and transfers', roles: ['ADMIN', 'MANAGER', 'ACCOUNTANT'] },
     ],
   },
   {

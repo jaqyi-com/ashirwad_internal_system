@@ -10,6 +10,8 @@ import toast from 'react-hot-toast';
 import Drawer from '../../components/Common/Drawer';
 import ActionMenu from '../../components/Common/ActionMenu';
 import { useDebounced } from '../../components/Common/popover';
+import PaymentsBox, { PayTag } from '../Accounts/PaymentsBox';
+import VoucherDrawer from '../Accounts/VoucherDrawer';
 import '../Challans/Challans.css';
 import './PurchaseBills.css';
 
@@ -242,7 +244,7 @@ export default function PurchaseBills() {
                         <span className="text-muted hide-mobile">· {formatDate(b.createdAt)}</span>
                       </div>
                     </td>
-                    <td className="num"><span className="ch-amount">{b.totalAmount !== null ? formatCurrency(b.totalAmount) : '—'}</span></td>
+                    <td className="num"><span className="ch-amount">{b.totalAmount !== null ? formatCurrency(b.totalAmount) : '—'}</span>{b.totalAmount > 0 && !['DUPLICATE', 'FAILED', 'PROCESSING'].includes(b.status) && <PayTag payStatus={b.payStatus} due={b.due} />}</td>
                     <td className="hide-mobile pb-date">{b.invoiceDate ? formatDate(b.invoiceDate) : '—'}</td>
                     <td className="hide-mobile hide-tablet">{b.category ? <span className="badge badge-gray">{b.category}</span> : <span className="text-muted">—</span>}</td>
                     <td className="hide-mobile"><span className={`badge badge-dot ${STATUS[b.status].badge}`}>{STATUS[b.status].label}</span></td>
@@ -299,6 +301,7 @@ function BillDrawer({ id, canDelete, onClose, onChanged, onDelete, onOpen }) {
   const [fileErr, setFileErr] = useState(false);
   const [busy, setBusy]     = useState('');
   const [zoom, setZoom]     = useState(false);
+  const [voucher, setVoucher] = useState(null);
 
   const fetchBill = useCallback(async () => {
     const { data } = await api.get(`/purchase-bills/${id}`);
@@ -570,6 +573,15 @@ function BillDrawer({ id, canDelete, onClose, onChanged, onDelete, onOpen }) {
               )}
             </section>
 
+            {Number(bill.totalAmount) > 0 && bill.status !== 'DUPLICATE' && bill.status !== 'FAILED' && (
+              <section className="form-section">
+                <div className="form-section-head"><div className="form-section-title">Payment</div></div>
+                <PaymentsBox total={bill.totalAmount} paid={bill.paid} due={bill.due} payStatus={bill.payStatus} payments={bill.payments}
+                  onRecord={() => setVoucher({ preset: { type: 'PAYMENT', for: 'bill', purchaseBillId: bill.id, amount: bill.due > 0 ? String(bill.due) : '' } })}
+                  onOpen={(entry) => setVoucher({ entry })} />
+              </section>
+            )}
+
             <section className="form-section">
               <div className="form-group">
                 <label className="form-label" htmlFor="pb-notes">Notes</label>
@@ -579,6 +591,12 @@ function BillDrawer({ id, canDelete, onClose, onChanged, onDelete, onOpen }) {
           </div>
         </div>
       )}
+      {voucher && <VoucherDrawer entry={voucher.entry} preset={voucher.preset} onClose={() => setVoucher(null)} onSaved={async () => {
+        // Refresh only the payment figures, so unsaved edits in the form are kept.
+        const { data } = await api.get(`/purchase-bills/${id}`);
+        setBill((b) => ({ ...b, payments: data.payments, paid: data.paid, due: data.due, payStatus: data.payStatus }));
+        onChanged();
+      }} />}
     </Drawer>
   );
 }

@@ -31,6 +31,8 @@ import ProductPublicPage from './pages/Products/ProductPublicPage';
 import DownloadApp from './pages/DownloadApp/DownloadApp';
 import Complaints from './pages/Complaints/Complaints';
 import PurchaseBills from './pages/PurchaseBills/PurchaseBills';
+import Accounts from './pages/Accounts/Accounts';
+import DayBook from './pages/Accounts/DayBook';
 
 const ProtectedRoute = ({ children }) => {
   const { user } = useAuthStore();
@@ -86,6 +88,8 @@ export default function App() {
             <Route path="audit" element={<Audit />} />
             <Route path="complaints" element={<Complaints />} />
             <Route path="purchase-bills" element={<PurchaseBills />} />
+            <Route path="accounts" element={<Accounts />} />
+            <Route path="day-book" element={<DayBook />} />
             <Route path="settings" element={<Settings />} />
             <Route path="download" element={<DownloadApp />} />
             <Route path="attendance" element={<AttendanceDashboard />} />

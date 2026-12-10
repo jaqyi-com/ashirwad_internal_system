@@ -7,6 +7,7 @@ const { pageParams, httpError, round2, TX_OPTIONS } = require('../utils/stock');
 const { logAudit } = require('../utils/audit');
 const billService = require('../services/bill.service');
 
+const { withPayInfo, payInfo, ENTRY_INCLUDE, decorate } = require('../services/account.service');
 const router = express.Router();
 
 // Bills belong to the group's other businesses — finance roles only.
@@ -63,6 +64,15 @@ function buildWhere(q) {
   return where;
 }
 
+// Detail extras: likely duplicates, and the payments made against this bill.
+async function withExtras(bill) {
+  const payments = await prisma.accountEntry.findMany({
+    where: { purchaseBillId: bill.id }, include: ENTRY_INCLUDE, orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
+  });
+  const paid = payments.reduce((a, e) => a + Number(e.amount), 0);
+  return { ...bill, possibleMatches: await possibleMatches(bill), payments: payments.map(decorate), ...payInfo(bill.totalAmount, paid) };
+}
+
 // GET /api/purchase-bills — list (never includes file bytes) + summary
 router.get('/', asyncHandler(async (req, res) => {
   const { page, limit, skip } = pageParams(req.query, { defaultLimit: 50, maxLimit: 500 });
@@ -78,7 +88,7 @@ router.get('/', asyncHandler(async (req, res) => {
   ]);
 
   res.json({
-    bills, total, page, totalPages: Math.ceil(total / limit),
+    bills: await withPayInfo(bills, { field: 'purchaseBillId', type: 'PAYMENT' }), total, page, totalPages: Math.ceil(total / limit),
     summary: {
       totalSpend: all._sum.totalAmount || 0,
       monthCount: month._count,
@@ -92,7 +102,7 @@ router.get('/', asyncHandler(async (req, res) => {
 router.get('/:id', asyncHandler(async (req, res) => {
   const bill = await prisma.purchaseBill.findUnique({ where: { id: req.params.id }, include: detailInclude });
   if (!bill) return res.status(404).json({ error: 'Bill not found.' });
-  res.json({ ...bill, possibleMatches: await possibleMatches(bill) });
+  res.json(await withExtras(bill));
 }));
 
 // GET /api/purchase-bills/:id/file — the original image / PDF
@@ -176,7 +186,7 @@ router.put('/:id', asyncHandler(async (req, res) => {
 
   const bill = await prisma.purchaseBill.update({ where: { id: req.params.id }, data, include: detailInclude });
   logAudit(req, 'UPDATE', 'purchase_bills', bill.id, { oldData: before, newData: { status: bill.status, totalAmount: bill.totalAmount, vendorName: bill.vendorName, invoiceNumber: bill.invoiceNumber, duplicateOfId: bill.duplicateOfId } });
-  res.json({ ...bill, possibleMatches: await possibleMatches(bill) });
+  res.json(await withExtras(bill));
 }));
 
 // POST /api/purchase-bills/:id/reprocess — run AI reading again (overwrites extracted fields)
@@ -188,7 +198,7 @@ router.post('/:id/reprocess', asyncHandler(async (req, res) => {
   await billService.processBill(exists.id, { split: false });
   const bill = await prisma.purchaseBill.findUnique({ where: { id: exists.id }, include: detailInclude });
   logAudit(req, 'UPDATE', 'purchase_bills', bill.id, { newData: { reprocessed: true, status: bill.status } });
-  res.json({ ...bill, possibleMatches: await possibleMatches(bill) });
+  res.json(await withExtras(bill));
 }));
 
 // DELETE /api/purchase-bills/:id

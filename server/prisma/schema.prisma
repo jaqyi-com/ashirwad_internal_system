@@ -33,6 +33,7 @@ model User {
   purchaseOrders        PurchaseOrder[]
   sales                 Sale[]
   auditLogs             AuditLog[]
+  accountEntries        AccountEntry[]
 
   @@map("users")
 }
@@ -95,6 +96,7 @@ model Supplier {
 
   products       Product[]
   purchaseOrders PurchaseOrder[]
+  payments       AccountEntry[]
 
   @@map("suppliers")
 }
@@ -261,6 +263,7 @@ model PurchaseOrder {
   updatedAt    DateTime            @updatedAt
 
   items        PurchaseOrderItem[]
+  payments     AccountEntry[]
 
   @@map("purchase_orders")
 }
@@ -298,6 +301,7 @@ model Customer {
   updatedAt     DateTime @updatedAt
 
   sales         Sale[]
+  receipts      AccountEntry[]
 
   @@map("customers")
 }
@@ -339,6 +343,7 @@ model Sale {
   updatedAt    DateTime   @updatedAt
 
   items        SaleItem[]
+  receipts     AccountEntry[]
 
   @@map("sales")
 }
@@ -535,6 +540,7 @@ model PurchaseBill {
   notDuplicate   Boolean           @default(false)   // a person confirmed it is not a duplicate
 
   file           PurchaseBillFile?
+  payments       AccountEntry[]
   createdAt      DateTime          @default(now())
   updatedAt      DateTime          @updatedAt
 
@@ -574,4 +580,96 @@ enum BillStatus {
   VERIFIED
   FAILED
   DUPLICATE
+}
+
+// ─────────────────────────────────────────────
+// BANK & CASH ACCOUNTS (like Tally's bank/cash ledgers and vouchers)
+// ─────────────────────────────────────────────
+
+enum AccountType {
+  BANK
+  CASH
+}
+
+model BankAccount {
+  id             String      @id @default(cuid())
+  name           String                              // e.g. "HDFC Current", "Cash in hand"
+  type           AccountType @default(BANK)
+  bankName       String?
+  accountNumber  String?
+  ifsc           String?
+  branch         String?
+  holderName     String?
+  upiId          String?
+  openingBalance Decimal     @default(0) @db.Decimal(14, 2)
+  openingDate    DateTime    @default(now())
+  isDefault      Boolean     @default(false)
+  isActive       Boolean     @default(true)
+  notes          String?
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  entries        AccountEntry[] @relation("EntryAccount")
+  transfersIn    AccountEntry[] @relation("EntryToAccount")
+
+  @@map("bank_accounts")
+}
+
+enum EntryType {
+  PAYMENT   // money out: bills, orders, expenses, suppliers
+  RECEIPT   // money in: customers, challans, other income
+  TRANSFER  // between our own accounts (Tally "contra")
+}
+
+enum PaymentMode {
+  CASH
+  UPI
+  NEFT
+  RTGS
+  IMPS
+  CHEQUE
+  CARD
+  OTHER
+}
+
+// One voucher. Balance of an account = opening + receipts − payments − transfers out + transfers in.
+model AccountEntry {
+  id              String         @id @default(cuid())
+  voucherNo       String         @unique          // PAY-2026-00001, RCT-…, TRF-…
+  type            EntryType
+  date            DateTime
+  amount          Decimal        @db.Decimal(14, 2)
+  accountId       String
+  account         BankAccount    @relation("EntryAccount", fields: [accountId], references: [id])
+  toAccountId     String?                          // transfers only
+  toAccount       BankAccount?   @relation("EntryToAccount", fields: [toAccountId], references: [id])
+  mode            PaymentMode    @default(OTHER)
+  reference       String?                          // cheque no., UTR, UPI ref
+  partyName       String?                          // who was paid / who paid us, when not a saved supplier/customer
+  supplierId      String?
+  supplier        Supplier?      @relation(fields: [supplierId], references: [id])
+  customerId      String?
+  customer        Customer?      @relation(fields: [customerId], references: [id])
+  purchaseBillId  String?
+  purchaseBill    PurchaseBill?  @relation(fields: [purchaseBillId], references: [id], onDelete: SetNull)
+  purchaseOrderId String?
+  purchaseOrder   PurchaseOrder? @relation(fields: [purchaseOrderId], references: [id])
+  saleId          String?
+  sale            Sale?          @relation(fields: [saleId], references: [id])
+  expenseHead     String?                          // Rent, Salary, Fuel… for expenses without a bill
+  narration       String?
+  createdById     String?
+  createdBy       User?          @relation(fields: [createdById], references: [id])
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@index([accountId, date])
+  @@index([toAccountId])
+  @@index([date])
+  @@index([purchaseBillId])
+  @@index([purchaseOrderId])
+  @@index([saleId])
+  @@index([supplierId])
+  @@index([customerId])
+  @@map("account_entries")
 }

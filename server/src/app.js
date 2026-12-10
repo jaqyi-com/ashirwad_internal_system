@@ -22,6 +22,7 @@ const adjustmentRoutes = require('./routes/adjustment.routes');
 const auditRoutes      = require('./routes/audit.routes');
 const attendanceRoutes = require('./routes/attendance.routes');
 const publicRoutes     = require('./routes/public.routes');
+const accountRoutes    = require('./routes/account.routes');
 const whatsappRoutes   = require('./routes/whatsapp.routes');
 const ticketRoutes     = require('./routes/ticket.routes');
 const chatRoutes       = require('./routes/chat.routes');
@@ -89,6 +90,7 @@ app.use('/api/whatsapp',  whatsappRoutes); // No auth — Twilio webhook
 app.use('/api/tickets',   ticketRoutes);
 app.use('/api/chat',      chatRoutes);
 app.use('/api/purchase-bills', purchaseBillRoutes);
+app.use('/api/accounts', accountRoutes);
 
 // 404
 app.use((req, res) => res.status(404).json({ error: 'Route not found' }));
