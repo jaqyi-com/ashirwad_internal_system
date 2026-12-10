@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import api from '../../utils/api';
-import { formatCurrency, formatNumber, getStockStatus, GST_SLABS } from '../../utils/helpers';
+import { formatCurrency, formatNumber, getStockStatus, GST_SLABS, thumbUrl } from '../../utils/helpers';
 import {
   Plus, Search, Edit2, Trash2, X, Package, Eye, ImagePlus, LayoutList, LayoutGrid,
   Download, MapPin, ChevronLeft, ChevronRight, Info, SearchX,
@@ -313,7 +313,7 @@ export default function Products() {
                   <tr key={p.id} className="product-row" onClick={() => setDetailProduct(p)}>
                     <td>
                       <div className="prod-cell">
-                        {thumb ? <img src={thumb} alt="" className="product-thumb" loading="lazy" /> : <div className="product-thumb-placeholder"><Package size={16} /></div>}
+                        {thumb ? <img src={thumbUrl(thumb, 96)} alt="" className="product-thumb" loading="lazy" decoding="async" /> : <div className="product-thumb-placeholder"><Package size={16} /></div>}
                         <div style={{ minWidth: 0 }}>
                           <div className="prod-name truncate">{p.name}</div>
                           <div className="prod-meta">
@@ -535,7 +535,7 @@ function ProductCard({ p, onOpen, actions }) {
   return (
     <div className="prod-card" onClick={onOpen} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && onOpen()}>
       <div className="prod-card-media">
-        {thumb ? <img src={thumb} alt="" loading="lazy" /> : <Package size={30} />}
+        {thumb ? <img src={thumbUrl(thumb, 480)} alt="" loading="lazy" decoding="async" /> : <Package size={30} />}
         <span className={`badge badge-dot ${status.className} prod-card-status`}>{status.label}</span>
       </div>
       <div className="prod-card-body">
@@ -609,7 +609,7 @@ function ImageUploadGrid({ label, existingImgs, removedIdxs, newFiles, onRemoveE
       <div className="multi-image-grid">
         {existingImgs.map((src, i) => !removedIdxs.has(i) && (
           <div key={`e-${i}`} className="multi-image-item">
-            <img src={src} alt="" />
+            <img src={thumbUrl(src, 160)} alt="" loading="lazy" />
             <button type="button" className="multi-image-remove" onClick={() => onRemoveExisting(i)} aria-label="Remove image"><X size={11} /></button>
           </div>
         ))}

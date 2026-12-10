@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { X, Edit2, Package, ChevronLeft, ChevronRight, ZoomIn, Tag, Truck, MapPin, DollarSign, Layers, BarChart2, Calendar, Hash, QrCode } from 'lucide-react';
-import { formatCurrency, formatNumber, getStockStatus } from '../../utils/helpers';
+import { formatCurrency, formatNumber, getStockStatus, thumbUrl } from '../../utils/helpers';
 import ProductQR from './ProductQR';
 
 export default function ProductDetailModal({ product, onClose, onEdit }) {
@@ -72,7 +72,7 @@ export default function ProductDetailModal({ product, onClose, onEdit }) {
                 <ProductQR product={product} />
               ) : current ? (
                 <div className="gallery-main" onClick={() => setLightbox(true)}>
-                  <img src={current} alt={`${product.name} ${tab}`} />
+                  <img src={thumbUrl(current, 800)} alt={`${product.name} ${tab}`} />
                   <div className="gallery-zoom-hint"><ZoomIn size={16} /> Click to zoom</div>
                   {images.length > 1 && (
                     <>
@@ -97,7 +97,7 @@ export default function ProductDetailModal({ product, onClose, onEdit }) {
                       className={`gallery-thumb ${i === activeIdx ? 'active' : ''}`}
                       onClick={() => setActiveIdx(i)}
                     >
-                      <img src={img} alt={`thumb-${i}`} />
+                      <img src={thumbUrl(img, 160)} alt={`thumb-${i}`} loading="lazy" />
                     </div>
                   ))}
                 </div>

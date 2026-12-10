@@ -81,3 +81,7 @@ export const escapeHtml = (value) =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+
+/** Smaller copy of a product image stored by the API (others are returned unchanged). */
+export const thumbUrl = (url, width = 160) =>
+  typeof url === 'string' && /\/api\/products\/images\/[a-z0-9]+$/i.test(url) ? `${url}?w=${width}` : url;

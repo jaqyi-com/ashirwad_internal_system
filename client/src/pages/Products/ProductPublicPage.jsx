@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { thumbUrl } from '../../utils/helpers';
 import { useParams } from 'react-router-dom';
 import axios from 'axios';
 import { Package, ChevronLeft, ChevronRight, MapPin, Tag, Layers, Hash, Calendar, ZoomIn, X } from 'lucide-react';
@@ -91,7 +92,7 @@ export default function ProductPublicPage() {
             {/* Main image */}
             {current ? (
               <div style={styles.imgWrap} onClick={() => setLightbox(true)}>
-                <img src={current} alt={product.name} style={styles.mainImg} />
+                <img src={thumbUrl(current, 800)} alt={product.name} style={styles.mainImg} />
                 <div style={styles.zoomHint}><ZoomIn size={14} /> Tap to zoom</div>
                 {images.length > 1 && (
                   <>
@@ -109,7 +110,7 @@ export default function ProductPublicPage() {
               <div style={styles.thumbRow}>
                 {images.map((img, i) => (
                   <div key={i} style={{ ...styles.thumb, ...(i === activeIdx ? styles.thumbActive : {}) }} onClick={() => setActiveIdx(i)}>
-                    <img src={img} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                    <img src={thumbUrl(img, 160)} alt="" loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                   </div>
                 ))}
               </div>

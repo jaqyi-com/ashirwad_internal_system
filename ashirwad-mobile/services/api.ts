@@ -3,6 +3,10 @@ import * as SecureStore from 'expo-secure-store';
 
 export const BASE_URL = 'https://ashirwad-ims-api.vercel.app/api';
 
+/** Smaller copy of a product image stored by the API (other URLs are returned unchanged). */
+export const thumbUrl = (url?: string | null, width = 160) =>
+  url && /\/api\/products\/images\/[a-z0-9]+$/i.test(url) ? `${url}?w=${width}` : url || undefined;
+
 const api = axios.create({
   baseURL: BASE_URL,
   timeout: 15000,

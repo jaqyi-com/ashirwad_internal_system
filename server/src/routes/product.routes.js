@@ -30,21 +30,37 @@ const parseIndexArray = (val) => {
   } catch { return []; }
 };
 
-// ─── GET /api/products/images/:imageId  (public: <img> tags and the QR page can't send a token) ─
+// ─── GET /api/products/images/:imageId[?w=96|320|800]  (public: <img> tags and the QR page can't send a token) ─
+// ?w= returns a small WebP version for thumbnails. Responses are cached by browsers and by
+// Vercel's CDN for a year (image ids are random and never change), so each size is
+// read from the database only once.
+const THUMB_WIDTHS = new Set([96, 160, 320, 480, 800]);
+let sharp = null;
+try { sharp = require('sharp'); } catch { /* resizing unavailable: originals are served */ }
+
 router.get('/images/:imageId', asyncHandler(async (req, res) => {
   const img = await prisma.productImage.findUnique({
     where: { id: req.params.imageId },
     select: { data: true, mimeType: true, size: true },
   });
   if (!img) return res.status(404).json({ error: 'Image not found.' });
+
+  let body = Buffer.from(img.data);
+  let type = img.mimeType;
+  const w = parseInt(req.query.w, 10);
+  if (sharp && THUMB_WIDTHS.has(w)) {
+    try {
+      body = await sharp(body).rotate().resize({ width: w, height: w, fit: 'inside', withoutEnlargement: true }).webp({ quality: 78 }).toBuffer();
+      type = 'image/webp';
+    } catch { /* unreadable by sharp (e.g. HEIC): fall back to the original */ }
+  }
   res.set({
-    'Content-Type': img.mimeType,
-    'Content-Length': img.size,
-    // Ids are random and an image never changes, so browsers and phones can keep it forever.
-    'Cache-Control': 'public, max-age=31536000, immutable',
+    'Content-Type': type,
+    'Content-Length': body.length,
+    'Cache-Control': 'public, max-age=31536000, s-maxage=31536000, immutable',
     'X-Content-Type-Options': 'nosniff',
   });
-  res.end(Buffer.from(img.data));
+  res.end(body);
 }));
 
 // ─── GET /api/products ─────────────────────

@@ -9,7 +9,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
-import api from '../../services/api';
+import api, { thumbUrl } from '../../services/api';
 import { useTheme } from '../../store/themeStore';
 import SearchBar from '../../components/SearchBar';
 import { Colors, Spacing, Radius, Shadows } from '../../constants/Colors';
@@ -311,7 +311,7 @@ export default function ProductsScreen() {
             >
               <View style={styles.thumbWrapper}>
                 {img ? (
-                  <Image source={{ uri: img }} style={styles.thumb} />
+                  <Image source={{ uri: thumbUrl(img, 160) }} style={styles.thumb} />
                 ) : (
                   <View style={[styles.thumbPlaceholder, { backgroundColor: colors.bgSecondary, borderColor: colors.border }]}>
                     <Feather name="package" size={22} color={colors.accentLight} />
@@ -632,7 +632,7 @@ function ProductDetail({
         {currentImg ? (
           <View style={dtStyles.imageContainer}>
             <TouchableOpacity activeOpacity={0.9} onPress={() => setLightboxVisible(true)} style={dtStyles.imgWrapper}>
-              <Image source={{ uri: currentImg }} style={dtStyles.img} resizeMode="contain" />
+              <Image source={{ uri: thumbUrl(currentImg, 800) }} style={dtStyles.img} resizeMode="contain" />
               <View style={dtStyles.zoomBadge}>
                 <Feather name="zoom-in" size={13} color="#fff" />
                 <Text style={dtStyles.zoomBadgeTxt}>Tap to zoom</Text>
@@ -673,7 +673,7 @@ function ProductDetail({
                   i === activeIdx && { borderColor: tab === 'product' ? colors.accent : colors.purple, borderWidth: 2 }
                 ]}
               >
-                <Image source={{ uri: img }} style={dtStyles.thumbImg} resizeMode="cover" />
+                <Image source={{ uri: thumbUrl(img, 160) }} style={dtStyles.thumbImg} resizeMode="cover" />
               </TouchableOpacity>
             ))}
           </ScrollView>

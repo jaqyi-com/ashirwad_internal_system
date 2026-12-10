@@ -9,7 +9,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { MotiView } from 'moti';
 import { Skeleton } from 'moti/skeleton';
 import { router, useFocusEffect } from 'expo-router';
-import api from '../../services/api';
+import api, { thumbUrl } from '../../services/api';
 import { useAuth } from '../../store/authStore';
 import { useTheme } from '../../store/themeStore';
 import StatCard from '../../components/StatCard';
@@ -318,7 +318,7 @@ export default function DashboardScreen() {
                 subtitle={`${p.category?.name ?? 'General'} · P/N: ${p.partNumber || '—'}`}
                 rightLabel={`${fmt(p.currentStock)} ${p.unit || 'pcs'}`}
                 rightSubLabel={p.price ? `₹${Number(p.price).toLocaleString('en-IN')}` : undefined}
-                imageUri={p.productImages?.[0]}
+                imageUri={thumbUrl(p.productImages?.[0], 160)}
                 onPress={() => router.push('/(tabs)/products')}
               />
             ))}
