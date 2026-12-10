@@ -40,7 +40,7 @@ router.get('/valuation', authenticate, asyncHandler(async (req, res) => {
     currentStock: p.currentStock,
     purchasePrice: parseFloat(p.purchasePrice),
     sellingPrice: parseFloat(p.price),
-    stockValue: p.currentStock * parseFloat(p.purchasePrice),
+    stockValue: p.currentStock * (parseFloat(p.purchasePrice) || parseFloat(p.price) || 0),
     potentialRevenue: p.currentStock * parseFloat(p.price),
   }));
 

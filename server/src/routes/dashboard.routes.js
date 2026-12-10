@@ -63,7 +63,7 @@ router.get('/', authenticate, asyncHandler(async (req, res) => {
 
     prisma.product.findMany({
       where: { isActive: true },
-      select: { currentStock: true, purchasePrice: true },
+      select: { currentStock: true, purchasePrice: true, price: true },
     }),
   ]);
 
@@ -73,10 +73,14 @@ router.get('/', authenticate, asyncHandler(async (req, res) => {
     WHERE "isActive" = true AND "currentStock" <= "minStock" AND "currentStock" > 0
   `;
 
-  const totalInventoryValue = inventoryValue.reduce(
-    (sum, p) => sum + p.currentStock * parseFloat(p.purchasePrice),
-    0
-  );
+  // Valued at purchase price; where that isn't filled in, at selling price
+  // (otherwise those products count as ₹0 however much stock there is).
+  let valuedAtSellingPrice = 0;
+  const totalInventoryValue = inventoryValue.reduce((sum, p) => {
+    const cost = parseFloat(p.purchasePrice) || 0;
+    if (!cost && p.currentStock > 0 && parseFloat(p.price) > 0) valuedAtSellingPrice++;
+    return sum + p.currentStock * (cost || parseFloat(p.price) || 0);
+  }, 0);
 
   // Weekly sales chart data (last 7 days)
   const last7Days = Array.from({ length: 7 }, (_, i) => {
@@ -107,6 +111,7 @@ router.get('/', authenticate, asyncHandler(async (req, res) => {
       totalProducts,
       totalStock: totalStock._sum.currentStock || 0,
       inventoryValue: totalInventoryValue,
+      valuedAtSellingPrice,
       lowStock: lowStockProducts[0]?.count || 0,
       outOfStock: outOfStockCount,
       pendingOrders,
