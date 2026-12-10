@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useState, useCallback } from 'react';
 import {
   View, Text, ScrollView, RefreshControl,
   StyleSheet, TouchableOpacity
@@ -8,7 +8,7 @@ import { Feather } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { MotiView } from 'moti';
 import { Skeleton } from 'moti/skeleton';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import api from '../../services/api';
 import { useAuth } from '../../store/authStore';
 import { useTheme } from '../../store/themeStore';
@@ -42,9 +42,8 @@ export default function DashboardScreen() {
     }
   }, []);
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  // Reload every time Home is shown, so stock / price edits made on other tabs show up.
+  useFocusEffect(useCallback(() => { load(); }, [load]));
 
   if (loading) {
     const skColor = isDark ? 'dark' : 'light';

@@ -108,7 +108,7 @@ router.post('/', authenticate, asyncHandler(async (req, res) => {
     name, partNumber, description, specifications,
     categoryId, company, supplierId, location,
     price, purchasePrice, gstPercent,
-    currentStock, unit, coatingTypeId, barcode, hsnCode,
+    currentStock, minStock, unit, coatingTypeId, barcode, hsnCode,
     productImages, designImages,
   } = req.body;
 
@@ -130,7 +130,7 @@ router.post('/', authenticate, asyncHandler(async (req, res) => {
         price:         parseFloat(price)         || 0,
         purchasePrice: parseFloat(purchasePrice) || 0,
         gstPercent:    parseFloat(gstPercent)    || 18,
-        minStock:      0,
+        minStock:      Math.max(0, parseInt(minStock) || 0),
         currentStock:  parseInt(currentStock)   || 0,
         unit:          unit || 'pcs',
         coatingTypeId: coatingTypeId || null,
@@ -200,7 +200,7 @@ router.put('/:id', authenticate, asyncHandler(async (req, res) => {
     name, partNumber, description, specifications,
     categoryId, company, supplierId, location,
     price, purchasePrice, gstPercent,
-    currentStock,
+    currentStock, minStock,
     unit, coatingTypeId, barcode, hsnCode,
     productImages, designImages,
   } = req.body;
@@ -232,6 +232,7 @@ router.put('/:id', authenticate, asyncHandler(async (req, res) => {
         barcode:       barcode       !== undefined ? barcode       : existing.barcode,
         hsnCode:       hsnCode       !== undefined ? hsnCode       : existing.hsnCode,
         ...(currentStock !== undefined && { currentStock: parseInt(currentStock) }),
+        ...(minStock !== undefined && minStock !== '' && Number.isFinite(parseInt(minStock)) && { minStock: Math.max(0, parseInt(minStock)) }),
       },
       include: { category: true, supplier: true, coatingType: true },
     });
