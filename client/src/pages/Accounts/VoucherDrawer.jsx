@@ -17,6 +17,7 @@ const PAY_FOR = [
   { value: 'other', label: 'Other' },
 ];
 const RECEIVE_FROM = [
+  { value: 'invoice', label: 'Invoice' },
   { value: 'sale', label: 'Challan' },
   { value: 'customer', label: 'Customer' },
   { value: 'other', label: 'Other' },
@@ -24,14 +25,14 @@ const RECEIVE_FROM = [
 
 function forOf(e) {
   if (e.type === 'PAYMENT') return e.purchaseBillId ? 'bill' : e.purchaseOrderId ? 'po' : e.expenseHead ? 'expense' : e.supplierId ? 'supplier' : 'other';
-  if (e.type === 'RECEIPT') return e.saleId ? 'sale' : e.customerId ? 'customer' : 'other';
+  if (e.type === 'RECEIPT') return e.invoiceId ? 'invoice' : e.saleId ? 'sale' : e.customerId ? 'customer' : 'other';
   return '';
 }
 
 const blank = (type) => ({
   type, accountId: '', toAccountId: '', amount: '', date: today(), mode: type === 'TRANSFER' ? 'CASH' : 'UPI',
-  reference: '', narration: '', partyName: '', for: type === 'PAYMENT' ? 'bill' : type === 'RECEIPT' ? 'sale' : '',
-  purchaseBillId: '', purchaseOrderId: '', saleId: '', supplierId: '', customerId: '', expenseHead: '',
+  reference: '', narration: '', partyName: '', for: type === 'PAYMENT' ? 'bill' : type === 'RECEIPT' ? 'invoice' : '',
+  purchaseBillId: '', purchaseOrderId: '', saleId: '', invoiceId: '', supplierId: '', customerId: '', expenseHead: '',
 });
 
 /**
@@ -47,7 +48,7 @@ export default function VoucherDrawer({ entry, preset, onClose, onSaved }) {
     if (entry) {
       return {
         ...blank(entry.type),
-        ...Object.fromEntries(['accountId', 'toAccountId', 'reference', 'narration', 'partyName', 'purchaseBillId', 'purchaseOrderId', 'saleId', 'supplierId', 'customerId', 'expenseHead']
+        ...Object.fromEntries(['accountId', 'toAccountId', 'reference', 'narration', 'partyName', 'purchaseBillId', 'purchaseOrderId', 'saleId', 'invoiceId', 'supplierId', 'customerId', 'expenseHead']
           .map((k) => [k, entry[k] || ''])),
         amount: String(Number(entry.amount)), date: dateOnly(entry.date), mode: entry.mode, for: forOf(entry),
       };
@@ -55,7 +56,7 @@ export default function VoucherDrawer({ entry, preset, onClose, onSaved }) {
     const f = { ...blank(preset?.type || 'PAYMENT'), ...(preset || {}) };
     if (!preset?.for) f.for = forOf({ ...f, type: f.type }) || f.for;
     if (f.type === 'PAYMENT' && !f.purchaseBillId && !f.purchaseOrderId && !f.supplierId && !preset?.for) f.for = 'bill';
-    if (f.type === 'RECEIPT' && !f.saleId && !f.customerId && !preset?.for) f.for = 'sale';
+    if (f.type === 'RECEIPT' && !f.invoiceId && !f.saleId && !f.customerId && !preset?.for) f.for = 'invoice';
     return f;
   });
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
@@ -63,6 +64,7 @@ export default function VoucherDrawer({ entry, preset, onClose, onSaved }) {
   const [accounts, setAccounts] = useState(null);
   const [payables, setPayables] = useState({ bills: [], orders: [] });
   const [sales, setSales] = useState([]);
+  const [invoices, setInvoices] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [busy, setBusy] = useState('');
@@ -83,7 +85,7 @@ export default function VoucherDrawer({ entry, preset, onClose, onSaved }) {
       }
     }).catch(() => setAccounts([]));
     api.get('/accounts/payables').then(({ data }) => setPayables(data)).catch(() => {});
-    api.get('/accounts/receivables').then(({ data }) => setSales(data.sales)).catch(() => {});
+    api.get('/accounts/receivables').then(({ data }) => { setSales(data.sales); setInvoices(data.invoices || []); }).catch(() => {});
     api.get('/suppliers').then(({ data }) => setSuppliers(Array.isArray(data) ? data : data.suppliers || [])).catch(() => {});
     api.get('/customers').then(({ data }) => setCustomers(Array.isArray(data) ? data : data.customers || [])).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -104,6 +106,9 @@ export default function VoucherDrawer({ entry, preset, onClose, onSaved }) {
   const saleOpts = useMemo(() => sales
     .filter((x) => x.due > 0 || x.id === form.saleId)
     .map((x) => ({ value: x.id, label: `${x.saleNumber} · ${x.customer?.name || 'Walk-in'}`, sub: x.due > 0 ? `${inr(x.due)} due of ${inr(x.totalAmount)}` : 'paid', keywords: x.customer?.company })), [sales, form.saleId]);
+  const invOpts = useMemo(() => invoices
+    .filter((x) => x.due > 0 || x.id === form.invoiceId)
+    .map((x) => ({ value: x.id, label: `${x.invoiceNo} · ${x.buyerName}`, sub: x.due > 0 ? `${inr(x.due)} due of ${inr(x.totalAmount)}` : 'paid' })), [invoices, form.invoiceId]);
   const supOpts = useMemo(() => suppliers.map((s) => ({ value: s.id, label: s.name, sub: [s.company, s.phone].filter(Boolean).join(' · ') })), [suppliers]);
   const custOpts = useMemo(() => customers.map((c) => ({ value: c.id, label: c.name, sub: [c.company, c.phone].filter(Boolean).join(' · ') })), [customers]);
   const acctOpts = useMemo(() => (accounts || [])
@@ -118,9 +123,10 @@ export default function VoucherDrawer({ entry, preset, onClose, onSaved }) {
 
   const linked = form.type === 'PAYMENT'
     ? (form.for === 'bill' ? payables.bills.find((b) => b.id === form.purchaseBillId) : form.for === 'po' ? payables.orders.find((o) => o.id === form.purchaseOrderId) : null)
-    : form.type === 'RECEIPT' && form.for === 'sale' ? sales.find((x) => x.id === form.saleId) : null;
+    : form.type === 'RECEIPT' && form.for === 'sale' ? sales.find((x) => x.id === form.saleId)
+    : form.type === 'RECEIPT' && form.for === 'invoice' ? invoices.find((x) => x.id === form.invoiceId) : null;
   // When editing, what this voucher already contributes isn't "extra".
-  const ownShare = editing && linked && (entry.purchaseBillId === linked.id || entry.purchaseOrderId === linked.id || entry.saleId === linked.id) ? Number(entry.amount) : 0;
+  const ownShare = editing && linked && (entry.purchaseBillId === linked.id || entry.purchaseOrderId === linked.id || entry.saleId === linked.id || entry.invoiceId === linked.id) ? Number(entry.amount) : 0;
   const over = linked && Number(form.amount) > linked.due + ownShare + 0.5;
   const fromAcct = accounts?.find((a) => a.id === form.accountId);
   const goesNegative = fromAcct && form.type !== 'RECEIPT' && fromAcct.type === 'CASH'
@@ -133,7 +139,7 @@ export default function VoucherDrawer({ entry, preset, onClose, onSaved }) {
     const body = {
       type: form.type, accountId: form.accountId, amount, date: form.date, mode: form.mode,
       reference: form.reference, narration: form.narration,
-      toAccountId: null, partyName: null, purchaseBillId: null, purchaseOrderId: null, saleId: null, supplierId: null, customerId: null, expenseHead: null,
+      toAccountId: null, partyName: null, purchaseBillId: null, purchaseOrderId: null, saleId: null, invoiceId: null, supplierId: null, customerId: null, expenseHead: null,
     };
     if (form.type === 'TRANSFER') {
       if (!form.toAccountId) return toast.error('Choose the account the money went to');
@@ -145,6 +151,7 @@ export default function VoucherDrawer({ entry, preset, onClose, onSaved }) {
       if (form.for === 'supplier') { if (!form.supplierId) return toast.error('Choose the supplier'); body.supplierId = form.supplierId; }
       if (form.for === 'other') { if (!form.partyName.trim()) return toast.error('Say who was paid'); body.partyName = form.partyName; }
     } else {
+      if (form.for === 'invoice') { if (!form.invoiceId) return toast.error('Choose the invoice'); body.invoiceId = form.invoiceId; }
       if (form.for === 'sale') { if (!form.saleId) return toast.error('Choose the challan'); body.saleId = form.saleId; }
       if (form.for === 'customer') { if (!form.customerId) return toast.error('Choose the customer'); body.customerId = form.customerId; }
       if (form.for === 'other') { if (!form.partyName.trim()) return toast.error('Say who paid you'); body.partyName = form.partyName; }
@@ -263,6 +270,13 @@ export default function VoucherDrawer({ entry, preset, onClose, onSaved }) {
               <label className="form-label">Supplier <span>*</span></label>
               <Combobox value={form.supplierId} onChange={(v) => set('supplierId', v || '')} options={supOpts} placeholder="Choose a supplier…" searchPlaceholder="Search suppliers…" />
               <span className="form-hint">An advance or a payment not tied to one bill.</span>
+            </div>
+          )}
+          {T === 'RECEIPT' && form.for === 'invoice' && (
+            <div className="form-group">
+              <label className="form-label">Sales invoice <span>*</span></label>
+              <Combobox value={form.invoiceId} onChange={(v) => pickDoc('invoiceId', v, invoices)} options={invOpts}
+                placeholder="Choose an invoice…" searchPlaceholder="Invoice no. or buyer…" emptyText="No invoices with money due" />
             </div>
           )}
           {T === 'RECEIPT' && form.for === 'sale' && (

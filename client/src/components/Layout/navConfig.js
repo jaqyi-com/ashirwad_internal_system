@@ -1,8 +1,7 @@
 import {
   LayoutDashboard, Package, Tags, Truck, ShoppingCart, Users, FileText, BarChart3,
   Settings, ArrowLeftRight, UserCheck, ClipboardList, FileSpreadsheet, History,
-  Fingerprint, UsersRound, MonitorSmartphone, Smartphone, MessageSquare, AlertTriangle, Receipt, Landmark, BookOpen,
-} from 'lucide-react';
+  Fingerprint, UsersRound, MonitorSmartphone, Smartphone, MessageSquare, AlertTriangle, Receipt, Landmark, BookOpen, ReceiptText } from 'lucide-react';
 
 /**
  * Single source of truth for navigation: used by the sidebar, the command palette
@@ -36,6 +35,7 @@ export const NAV = [
   {
     section: 'Sales',
     items: [
+      { label: 'Sales Invoices', path: '/invoices', icon: ReceiptText, subtitle: 'GST tax invoices' },
       { label: 'Delivery Challans', path: '/challans', icon: FileSpreadsheet, subtitle: 'Challans and sale orders' },
       { label: 'Customers', path: '/customers', icon: UserCheck, subtitle: 'Customer accounts' },
       { label: 'Complaints', path: '/complaints', icon: MessageSquare, subtitle: 'Past WhatsApp support tickets' },

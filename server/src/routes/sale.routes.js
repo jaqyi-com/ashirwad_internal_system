@@ -167,6 +167,10 @@ router.put('/:id', authenticate, asyncHandler(async (req, res) => {
   const updated = await prisma.$transaction(async (tx) => {
     const existing = await tx.sale.findUnique({ where: { id: req.params.id }, include: { items: true } });
     if (!existing) throw httpError(404, 'Sale not found.');
+    if (items && items.length > 0) {
+      const billed = await tx.invoice.findFirst({ where: { saleId: existing.id, status: 'ISSUED' }, select: { invoiceNo: true } });
+      if (billed) throw httpError(400, `Items can't change: this challan is billed in invoice ${billed.invoiceNo}. Edit the invoice instead.`);
+    }
 
     const updateData = {
       customerId: customerId || null,
@@ -223,6 +227,8 @@ router.delete('/:id', authenticate, authorize('ADMIN', 'MANAGER'), asyncHandler(
   const deleted = await prisma.$transaction(async (tx) => {
     const sale = await tx.sale.findUnique({ where: { id: req.params.id }, include: { items: true } });
     if (!sale) throw httpError(404, 'Sale not found.');
+    const billed = await tx.invoice.findFirst({ where: { saleId: sale.id, status: 'ISSUED' }, select: { invoiceNo: true } });
+    if (billed) throw httpError(400, `This challan is billed in invoice ${billed.invoiceNo}. Cancel that invoice first.`);
 
     const qtyByProduct = {};
     for (const it of sale.items) qtyByProduct[it.productId] = (qtyByProduct[it.productId] || 0) + it.quantity;

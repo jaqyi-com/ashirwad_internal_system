@@ -34,6 +34,7 @@ model User {
   sales                 Sale[]
   auditLogs             AuditLog[]
   accountEntries        AccountEntry[]
+  invoices              Invoice[]
 
   @@map("users")
 }
@@ -153,6 +154,7 @@ model Product {
   inventoryTransactions InventoryTransaction[]
   purchaseOrderItems    PurchaseOrderItem[]
   saleItems             SaleItem[]
+  invoiceItems          InvoiceItem[]
   stockAdjustments      StockAdjustment[]
   images                ProductImage[]
 
@@ -293,7 +295,17 @@ model Customer {
   phone         String?
   email         String?
   address       String?
+  city          String?
+  state         String?
+  stateCode     String?             // GST state code, e.g. "09" (Uttar Pradesh)
+  pincode       String?
   gstNumber     String?
+  panNumber     String?
+  shippingAddress   String?         // when goods go somewhere other than the billing address
+  shippingStateCode String?
+  contactPerson String?
+  paymentTerms  String?
+  notes         String?
   creditLimit   Decimal  @default(0) @db.Decimal(12, 2)
   outstandingAmt Decimal @default(0) @db.Decimal(12, 2)
   isActive      Boolean  @default(true)
@@ -302,6 +314,7 @@ model Customer {
 
   sales         Sale[]
   receipts      AccountEntry[]
+  invoices      Invoice[]
 
   @@map("customers")
 }
@@ -344,6 +357,7 @@ model Sale {
 
   items        SaleItem[]
   receipts     AccountEntry[]
+  invoices     Invoice[]
 
   @@map("sales")
 }
@@ -656,6 +670,8 @@ model AccountEntry {
   purchaseOrder   PurchaseOrder? @relation(fields: [purchaseOrderId], references: [id])
   saleId          String?
   sale            Sale?          @relation(fields: [saleId], references: [id])
+  invoiceId       String?
+  invoice         Invoice?       @relation(fields: [invoiceId], references: [id])
   expenseHead     String?                          // Rent, Salary, Fuel… for expenses without a bill
   narration       String?
   createdById     String?
@@ -669,7 +685,136 @@ model AccountEntry {
   @@index([purchaseBillId])
   @@index([purchaseOrderId])
   @@index([saleId])
+  @@index([invoiceId])
   @@index([supplierId])
   @@index([customerId])
   @@map("account_entries")
+}
+
+// ─────────────────────────────────────────────
+// COMPANY PROFILE & GST SALES INVOICES (like Tally's sales voucher)
+// ─────────────────────────────────────────────
+
+// One row (id "default"): the seller's details printed on every invoice.
+model CompanyProfile {
+  id            String   @id @default("default")
+  name          String   @default("Ashirwad Enterprises")
+  addressLine1  String?
+  addressLine2  String?
+  city          String?
+  state         String?
+  stateCode     String?            // GST state code of the business, decides CGST+SGST vs IGST
+  pincode       String?
+  gstin         String?
+  pan           String?
+  phone         String?
+  email         String?
+  website       String?
+  bankName      String?
+  bankAccountNo String?
+  bankIfsc      String?
+  bankBranch    String?
+  upiId         String?            // shows a "scan to pay" QR on the invoice
+  invoicePrefix String   @default("INV")
+  invoiceTerms  String?            // terms & conditions printed at the bottom
+  declaration   String?
+  signatory     String?            // "Authorised Signatory" line
+  updatedAt     DateTime @updatedAt
+
+  @@map("company_profile")
+}
+
+enum InvoiceStatus {
+  ISSUED
+  CANCELLED   // kept with its number, as GST requires; stock is returned
+}
+
+model Invoice {
+  id              String        @id @default(cuid())
+  invoiceNo       String        @unique            // e.g. AE/26-27/0001 (max 16 chars under GST rules)
+  fy              String                           // financial year, e.g. "2026-27"
+  seq             Int                              // running number within the year
+  invoiceDate     DateTime
+  dueDate         DateTime?
+  status          InvoiceStatus @default(ISSUED)
+
+  customerId      String?
+  customer        Customer?     @relation(fields: [customerId], references: [id])
+  // Buyer details as printed (kept even if the customer is edited later)
+  buyerName       String
+  buyerAddress    String?
+  buyerGstin      String?
+  buyerPan        String?
+  buyerPhone      String?
+  buyerStateCode  String?
+  shipName        String?
+  shipAddress     String?
+  shipStateCode   String?
+  placeOfSupply   String                           // GST state code
+  reverseCharge   Boolean       @default(false)
+  interState      Boolean       @default(false)    // IGST when true, else CGST + SGST
+
+  // Order & dispatch (Tally's "Order details" / "Dispatch details")
+  buyerOrderNo    String?
+  buyerOrderDate  DateTime?
+  deliveryNote    String?
+  paymentTerms    String?
+  dispatchedVia   String?
+  vehicleNo       String?
+  ewayBillNo      String?
+  lrNo            String?
+  destination     String?
+
+  saleId          String?                          // challan it was made from (stock already moved)
+  sale            Sale?         @relation(fields: [saleId], references: [id])
+  stockDeducted   Boolean       @default(true)
+
+  taxableValue    Decimal       @db.Decimal(14, 2)
+  cgst            Decimal       @default(0) @db.Decimal(14, 2)
+  sgst            Decimal       @default(0) @db.Decimal(14, 2)
+  igst            Decimal       @default(0) @db.Decimal(14, 2)
+  roundOff        Decimal       @default(0) @db.Decimal(8, 2)
+  grandTotal      Decimal       @db.Decimal(14, 2)
+
+  notes           String?
+  terms           String?
+  cancelReason    String?
+  cancelledAt     DateTime?
+  createdById     String?
+  createdBy       User?         @relation(fields: [createdById], references: [id])
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  items           InvoiceItem[]
+  receipts        AccountEntry[]
+
+  @@unique([fy, seq])
+  @@index([invoiceDate])
+  @@index([customerId])
+  @@index([status])
+  @@map("invoices")
+}
+
+model InvoiceItem {
+  id          String   @id @default(cuid())
+  invoiceId   String
+  invoice     Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  position    Int
+  productId   String?                              // empty for service / freight lines
+  product     Product? @relation(fields: [productId], references: [id])
+  description String
+  hsn         String?
+  quantity    Decimal  @db.Decimal(12, 3)
+  unit        String?
+  rate        Decimal  @db.Decimal(14, 2)
+  discountPct Decimal  @default(0) @db.Decimal(5, 2)
+  taxable     Decimal  @db.Decimal(14, 2)
+  gstRate     Decimal  @db.Decimal(5, 2)
+  cgst        Decimal  @default(0) @db.Decimal(14, 2)
+  sgst        Decimal  @default(0) @db.Decimal(14, 2)
+  igst        Decimal  @default(0) @db.Decimal(14, 2)
+  total       Decimal  @db.Decimal(14, 2)
+
+  @@index([invoiceId])
+  @@map("invoice_items")
 }

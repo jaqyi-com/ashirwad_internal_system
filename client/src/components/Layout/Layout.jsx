@@ -13,7 +13,7 @@ import { useAuthStore } from '../../store/authStore';
 import { findPage } from './navConfig';
 
 // Pages that render their own title block (page-header) or a custom hero.
-const SELF_TITLED = new Set(['/accounts', '/day-book', 
+const SELF_TITLED = new Set(['/accounts', '/day-book', '/invoices', 
   '/', '/products', '/purchase-bills', '/download', '/settings', '/audit', '/customers', '/purchases', '/suppliers', '/low-stock',
   '/inventory', '/adjustments', '/categories', '/reports', '/users', '/challans',
 ]);

@@ -56,6 +56,7 @@ const ENTRY_INCLUDE = {
   purchaseBill: { select: { id: true, refNumber: true, vendorName: true, invoiceNumber: true, totalAmount: true } },
   purchaseOrder: { select: { id: true, poNumber: true, totalAmount: true, supplier: { select: { name: true } } } },
   sale: { select: { id: true, saleNumber: true, type: true, totalAmount: true } },
+  invoice: { select: { id: true, invoiceNo: true, grandTotal: true, buyerName: true } },
   createdBy: { select: { name: true } },
 };
 
@@ -68,7 +69,8 @@ function particulars(e) {
     if (e.expenseHead) return [e.expenseHead, e.partyName].filter(Boolean).join(' · ');
     return e.supplier?.name || e.partyName || 'Payment';
   }
-  const who = e.customer?.name || e.partyName;
+  const who = e.customer?.name || e.partyName || e.invoice?.buyerName;
+  if (e.invoice) return [who, `Invoice ${e.invoice.invoiceNo}`].filter(Boolean).join(' · ');
   if (e.sale) return [who, `${e.sale.type === 'CHALLAN' ? 'Challan' : 'Sale'} ${e.sale.saleNumber}`].filter(Boolean).join(' · ');
   return who || 'Receipt';
 }

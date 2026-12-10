@@ -1,0 +1,66 @@
+@import '../Challans/Challans.css';
+@import '../Accounts/Accounts.css';
+
+/* ── Invoice form ── */
+.inv-form { display: flex; flex-direction: column; gap: 16px; }
+.inv-info { color: var(--text-secondary); background: var(--bg-secondary); border-color: var(--border); }
+.inv-top { display: grid; grid-template-columns: 1.25fr 1fr; gap: 14px; align-items: start; }
+.inv-card { border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; background: var(--bg-secondary); min-width: 0; }
+.inv-card-head { display: flex; align-items: center; justify-content: space-between; min-height: 28px; margin-bottom: 8px;
+  font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); }
+.inv-card-head .btn { text-transform: none; letter-spacing: 0; }
+.inv-newcust { border: 1px dashed var(--border); border-radius: var(--radius); padding: 12px; }
+.inv-row-end { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.inv-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); margin: 12px 0 6px; cursor: pointer; }
+.inv-check input { width: 15px; height: 15px; accent-color: var(--accent); }
+.inv-taxtype { display: inline-block; margin-top: 6px; font-size: 12px; font-weight: 600; padding: 3px 8px; border-radius: 99px;
+  color: var(--green-light); background: color-mix(in srgb, var(--green) 12%, transparent); }
+.inv-taxtype.igst { color: var(--blue-light, #93c5fd); background: color-mix(in srgb, var(--blue) 14%, transparent); }
+
+.inv-items-wrap { overflow-x: auto; }
+.inv-items { width: 100%; border-collapse: collapse; min-width: 860px; margin-bottom: 10px; }
+.inv-items th { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted);
+  text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--border); }
+.inv-items th.num, .inv-items td.num { text-align: right; }
+.inv-items td { padding: 8px 4px; vertical-align: top; border-bottom: 1px solid var(--border); }
+.inv-items .form-input, .inv-items .form-select { padding: 7px 8px; font-size: 13px; min-height: 36px; }
+.inv-n { color: var(--text-muted); font-size: 12px; padding-top: 16px !important; text-align: center; }
+.inv-desc { margin-top: 6px; }
+.inv-amt { font-weight: 600; font-variant-numeric: tabular-nums; padding-top: 16px !important; white-space: nowrap; }
+.inv-stock { font-size: 11.5px; color: var(--text-muted); margin-top: 4px; }
+.inv-stock.low { color: var(--red-light); font-weight: 600; }
+
+.inv-bottom { display: grid; grid-template-columns: 1fr 340px; gap: 20px; align-items: start; }
+.inv-toggle { display: flex; align-items: center; gap: 8px; width: 100%; background: var(--bg-secondary); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 10px 12px; color: var(--text-primary); font-size: 13px; font-weight: 600; cursor: pointer; }
+.inv-toggle .text-muted { font-weight: 400; }
+.inv-totals { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; background: var(--bg-secondary);
+  display: flex; flex-direction: column; gap: 8px; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.inv-totals > div { display: flex; justify-content: space-between; align-items: center; gap: 12px; color: var(--text-secondary); }
+.inv-totals > div > span:last-child { color: var(--text-primary); }
+.inv-totals .inv-grand { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 2px; font-size: 17px; font-weight: 700; }
+.inv-totals .inv-grand span { color: var(--text-primary); }
+.inv-words { font-size: 12px; color: var(--text-muted) !important; font-style: italic; display: block !important; text-align: right; }
+.inv-totals-view { margin: 14px 0 4px auto; max-width: 360px; }
+.inv-foot-total { display: flex; flex-direction: column; line-height: 1.2; }
+.inv-foot-total span { font-size: 11.5px; color: var(--text-muted); }
+.inv-foot-total b { font-size: 17px; font-variant-numeric: tabular-nums; }
+
+/* ── List & view ── */
+.inv-chip { display: inline-block; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 99px;
+  color: var(--green-light); background: color-mix(in srgb, var(--green) 12%, transparent); white-space: nowrap; }
+.inv-chip.igst { color: var(--blue-light, #93c5fd); background: color-mix(in srgb, var(--blue) 14%, transparent); }
+.inv-struck { text-decoration: line-through; color: var(--text-muted); }
+.ch-table tr.clickable { cursor: pointer; }
+.inv-view { display: flex; flex-direction: column; gap: 4px; }
+.inv-view .ch-box-line { display: block; }
+.inv-view-items td { vertical-align: top; }
+.inv-print { position: relative; }
+.inv-print-menu { position: absolute; right: 0; bottom: calc(100% + 8px); width: 250px; z-index: 20; padding: 12px;
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 12px 32px rgba(0,0,0,.35); }
+.inv-print-menu .inv-check { margin: 6px 0; }
+.inv-print-title { font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); }
+
+@media (max-width: 900px) {
+  .inv-top, .inv-bottom { grid-template-columns: 1fr; }
+}

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import CompanySettings from './Invoices/CompanySettings';
 import api from '../utils/api';
 import { Settings as SettingsIcon, Plus, X, Edit2 } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -36,10 +37,12 @@ export default function Settings() {
   };
 
   return (
-    <div style={{ maxWidth: 640 }}>
+    <div style={{ maxWidth: 760 }}>
       <div className="page-header">
         <h1 style={{ fontSize: '22px', fontWeight: 700 }}>Settings</h1>
       </div>
+
+      <CompanySettings />
 
       {/* Coating Types */}
       <div className="card" style={{ marginBottom: 20 }}>

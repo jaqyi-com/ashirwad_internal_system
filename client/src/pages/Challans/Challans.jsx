@@ -1,9 +1,10 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import api from '../../utils/api';
 import { formatCurrency, formatDate, formatDateTime, getStatusBadge, escapeHtml } from '../../utils/helpers';
 import {
   Plus, Trash2, Eye, Edit2, Search, Printer, ClipboardList, X, FileText, SearchX,
-  Phone, Mail, MapPin, AlertTriangle, User, ArrowDownLeft,
+  Phone, Mail, MapPin, AlertTriangle, User, ArrowDownLeft, ReceiptText,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import ChallanPrintView from '../../components/Sales/ChallanPrintView';
@@ -30,6 +31,7 @@ export default function Challans() {
 
   const [detail, setDetail]         = useState(null);
   const [receipt, setReceipt]       = useState(null);
+  const navigate = useNavigate();
   const role = useAuthStore((st) => st.user?.role);
   const canReceive = ['ADMIN', 'MANAGER', 'ACCOUNTANT'].includes(role);
   const [showForm, setShowForm]     = useState(false);
@@ -405,6 +407,11 @@ ${sale.notes ? `<div class="notes"><strong>Notes:</strong> ${escapeHtml(sale.not
             <span className="spacer" />
             <button className="btn btn-secondary" onClick={() => downloadPDF(detail)}><FileText size={15} /> <span className="hide-mobile">A4</span></button>
             <button className="btn btn-secondary" onClick={() => openEdit(detail)}><Edit2 size={15} /> Edit</button>
+            {detail.status === 'CONFIRMED' && (
+              <button className="btn btn-secondary" title="Make a GST tax invoice from this challan" onClick={() => navigate('/invoices', { state: { fromChallan: detail } })}>
+                <ReceiptText size={15} /> <span className="hide-mobile">Make invoice</span>
+              </button>
+            )}
             <button className="btn btn-primary" onClick={() => handlePrintChallan(detail)}><Printer size={15} /> Print</button>
           </>
         )}

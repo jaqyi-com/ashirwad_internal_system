@@ -148,7 +148,7 @@ function entryFilter(q) {
   if (q.accountId) where.OR = [{ accountId: q.accountId }, { toAccountId: q.accountId }];
   const from = parseDate(q.from, null); const to = q.to ? parseDate(q.to, null) : null;
   if (from || to) where.date = { ...(from && { gte: from }), ...(to && { lte: endOfDay(to) }) };
-  for (const k of ['purchaseBillId', 'purchaseOrderId', 'saleId', 'supplierId', 'customerId']) if (q[k]) where[k] = q[k];
+  for (const k of ['purchaseBillId', 'purchaseOrderId', 'saleId', 'invoiceId', 'supplierId', 'customerId']) if (q[k]) where[k] = q[k];
   const s = str(q.search, 80);
   if (s) {
     const like = { contains: s, mode: 'insensitive' };
@@ -157,7 +157,7 @@ function entryFilter(q) {
       { voucherNo: like }, { reference: like }, { partyName: like }, { narration: like }, { expenseHead: like },
       { supplier: { name: like } }, { customer: { name: like } },
       { purchaseBill: { OR: [{ vendorName: like }, { invoiceNumber: like }, { refNumber: like }] } },
-      { purchaseOrder: { poNumber: like } }, { sale: { saleNumber: like } },
+      { purchaseOrder: { poNumber: like } }, { sale: { saleNumber: like } }, { invoice: { invoiceNo: like } },
       ...(Number.isFinite(amt) && amt > 0 ? [{ amount: amt }] : []),
     ];
     return where.OR ? { AND: [{ OR: where.OR }, { OR }], ...Object.fromEntries(Object.entries(where).filter(([k]) => k !== 'OR')) } : { ...where, OR };
@@ -216,7 +216,7 @@ async function entryData(tx, body, existing) {
     reference: str(pick('reference'), 80),
     narration: str(pick('narration'), 1000),
     toAccountId: null, partyName: null, supplierId: null, customerId: null,
-    purchaseBillId: null, purchaseOrderId: null, saleId: null, expenseHead: null,
+    purchaseBillId: null, purchaseOrderId: null, saleId: null, invoiceId: null, expenseHead: null,
   };
 
   if (type === 'TRANSFER') {
@@ -262,7 +262,16 @@ async function entryData(tx, body, existing) {
   }
 
   // RECEIPT
-  const saleId = pick('saleId');
+  const invoiceId = pick('invoiceId');
+  if (invoiceId) {
+    const inv = await tx.invoice.findUnique({ where: { id: invoiceId }, select: { id: true, status: true, customerId: true, buyerName: true } });
+    if (!inv) throw httpError(400, 'That invoice no longer exists.');
+    if (inv.status === 'CANCELLED' && invoiceId !== existing?.invoiceId) throw httpError(400, 'That invoice is cancelled.');
+    data.invoiceId = inv.id;
+    data.customerId = inv.customerId;
+    data.partyName = data.partyName || (inv.customerId ? null : inv.buyerName);
+  }
+  const saleId = !invoiceId && pick('saleId');
   if (saleId) {
     const sale = await tx.sale.findUnique({ where: { id: saleId }, select: { id: true, status: true, customerId: true } });
     if (!sale) throw httpError(400, 'That challan no longer exists.');
@@ -276,7 +285,7 @@ async function entryData(tx, body, existing) {
     if (!c) throw httpError(400, 'That customer no longer exists.');
     data.customerId = c.id;
   }
-  if (!data.saleId && !data.customerId && !data.partyName) throw httpError(400, 'Say who paid you.');
+  if (!data.invoiceId && !data.saleId && !data.customerId && !data.partyName) throw httpError(400, 'Say who paid you.');
   return data;
 }
 
@@ -359,20 +368,35 @@ router.get('/payables', asyncHandler(async (req, res) => {
   });
 }));
 
-// Challans / sales with money still to collect.
+// Invoices and challans with money still to collect.
 router.get('/receivables', asyncHandler(async (req, res) => {
   const s = str(req.query.search, 80);
   const like = s && { contains: s, mode: 'insensitive' };
-  const sales = await prisma.sale.findMany({
-    where: {
-      status: { not: 'CANCELLED' }, totalAmount: { gt: 0 },
-      ...(req.query.customerId && { customerId: req.query.customerId }),
-      ...(like && { OR: [{ saleNumber: like }, { customer: { name: like } }] }),
-    },
-    select: { id: true, saleNumber: true, type: true, saleDate: true, totalAmount: true, paidAmount: true, customerId: true, customer: { select: { name: true, company: true } } },
-    orderBy: { createdAt: 'desc' }, take: 300,
+  const [sales, invoices] = await Promise.all([
+    prisma.sale.findMany({
+      where: {
+        status: { not: 'CANCELLED' }, totalAmount: { gt: 0 },
+        ...(req.query.customerId && { customerId: req.query.customerId }),
+        ...(like && { OR: [{ saleNumber: like }, { customer: { name: like } }] }),
+      },
+      select: { id: true, saleNumber: true, type: true, saleDate: true, totalAmount: true, paidAmount: true, customerId: true, customer: { select: { name: true, company: true } } },
+      orderBy: { createdAt: 'desc' }, take: 300,
+    }),
+    prisma.invoice.findMany({
+      where: {
+        status: 'ISSUED',
+        ...(req.query.customerId && { customerId: req.query.customerId }),
+        ...(like && { OR: [{ invoiceNo: like }, { buyerName: like }] }),
+      },
+      select: { id: true, invoiceNo: true, invoiceDate: true, grandTotal: true, buyerName: true, customerId: true },
+      orderBy: [{ invoiceDate: 'desc' }, { seq: 'desc' }], take: 300,
+    }),
+  ]);
+  const invPaid = await paidMap('invoiceId', invoices.map((i) => i.id), 'RECEIPT');
+  res.json({
+    sales: sales.map((x) => ({ ...x, ...payInfo(x.totalAmount, x.paidAmount) })),
+    invoices: invoices.map((x) => ({ ...x, totalAmount: x.grandTotal, ...payInfo(x.grandTotal, invPaid[x.id] || 0) })),
   });
-  res.json({ sales: sales.map((x) => ({ ...x, ...payInfo(x.totalAmount, x.paidAmount) })) });
 }));
 
 module.exports = router;

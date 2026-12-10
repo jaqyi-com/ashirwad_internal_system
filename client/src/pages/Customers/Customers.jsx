@@ -3,10 +3,13 @@ import api from '../../utils/api';
 import { formatCurrency, formatDate } from '../../utils/helpers';
 import { Plus, X, Edit2, Trash2, UserCheck, Search, Phone, Mail, MapPin, Building2, Hash, CreditCard, ShoppingBag, ChevronRight } from 'lucide-react';
 import toast from 'react-hot-toast';
+import Combobox from '../../components/Common/Combobox';
+import { STATE_OPTIONS, gstinProblem, stateOfGstin, stateLabel } from '../../utils/gst';
 
 const INITIAL = {
   name: '', company: '', contactPerson: '', phone: '', email: '',
-  city: '', state: '', address: '', gstNumber: '', panNumber: '',
+  city: '', stateCode: '', pincode: '', address: '', gstNumber: '', panNumber: '',
+  shippingAddress: '', shippingStateCode: '',
   paymentTerms: '', creditLimit: '0', notes: '',
 };
 
@@ -29,7 +32,8 @@ export default function Customers() {
   const openEdit = (c) => {
     setDetail(null);
     setEdit(c);
-    setForm({ ...INITIAL, ...c, creditLimit: String(c.creditLimit || '0') });
+    const clean = Object.fromEntries(Object.keys(INITIAL).map((k) => [k, c[k] ?? INITIAL[k]]));
+    setForm({ ...clean, creditLimit: String(c.creditLimit || '0') });
     setShowModal(true);
   };
 
@@ -44,7 +48,10 @@ export default function Customers() {
   };
 
   const handleSubmit = async (e) => {
-    e.preventDefault(); setSaving(true);
+    e.preventDefault();
+    const gErr = gstinProblem(form.gstNumber);
+    if (gErr) return toast.error(gErr);
+    setSaving(true);
     try {
       if (edit) { await api.put(`/customers/${edit.id}`, form); toast.success('Customer updated!'); }
       else       { await api.post('/customers', form);           toast.success('Customer added!');   }
@@ -164,7 +171,9 @@ export default function Customers() {
                   <F label="Phone"          value={detail.phone} />
                   <F label="Email"          value={detail.email} />
                   <F label="City"           value={detail.city} />
-                  <F label="State"          value={detail.state} />
+                  <F label="State"          value={detail.stateCode ? stateLabel(detail.stateCode) : detail.state} />
+                  <F label="PIN code"       value={detail.pincode} />
+                  <F label="Ship to"        value={detail.shippingAddress} />
                   <F label="Address"        value={detail.address} />
                 </div>
 
@@ -233,13 +242,27 @@ export default function Customers() {
                       <input className="form-input" value={form.city} onChange={e => setForm({ ...form, city: e.target.value })} />
                     </div>
                     <div className="form-group">
-                      <label className="form-label">State</label>
-                      <input className="form-input" value={form.state} onChange={e => setForm({ ...form, state: e.target.value })} />
+                      <label className="form-label">PIN code</label>
+                      <input className="form-input" maxLength={6} inputMode="numeric" value={form.pincode} onChange={e => setForm({ ...form, pincode: e.target.value.replace(/\D/g, '') })} />
                     </div>
                     <div className="form-group" style={{ gridColumn: '1 / -1' }}>
-                      <label className="form-label">Address</label>
+                      <label className="form-label">State <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>· decides CGST+SGST or IGST on invoices</span></label>
+                      <Combobox value={form.stateCode} onChange={v => setForm({ ...form, stateCode: v || '' })} options={STATE_OPTIONS} placeholder="Choose state…" searchPlaceholder="Search state or code…" />
+                    </div>
+                    <div className="form-group" style={{ gridColumn: '1 / -1' }}>
+                      <label className="form-label">Billing address</label>
                       <textarea className="form-textarea" rows={2} value={form.address} onChange={e => setForm({ ...form, address: e.target.value })} />
                     </div>
+                    <div className="form-group" style={{ gridColumn: '1 / -1' }}>
+                      <label className="form-label">Shipping address <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>· only if goods go somewhere else</span></label>
+                      <textarea className="form-textarea" rows={2} value={form.shippingAddress} onChange={e => setForm({ ...form, shippingAddress: e.target.value })} />
+                    </div>
+                    {form.shippingAddress.trim() && (
+                      <div className="form-group" style={{ gridColumn: '1 / -1' }}>
+                        <label className="form-label">Shipping state</label>
+                        <Combobox value={form.shippingStateCode} onChange={v => setForm({ ...form, shippingStateCode: v || '' })} options={STATE_OPTIONS} placeholder="Same as billing state" searchPlaceholder="Search state…" />
+                      </div>
+                    )}
                   </div>
                 </Section>
 
@@ -248,7 +271,10 @@ export default function Customers() {
                   <div className="grid-2" style={{ gap: 12 }}>
                     <div className="form-group">
                       <label className="form-label">GST Number</label>
-                      <input className="form-input mono" value={form.gstNumber} onChange={e => setForm({ ...form, gstNumber: e.target.value })} placeholder="22AAAAA0000A1Z5" />
+                      <input className="form-input mono" maxLength={15} value={form.gstNumber} placeholder="22AAAAA0000A1Z5"
+                        onChange={e => { const g = e.target.value.toUpperCase().replace(/\s/g, ''); const sc = stateOfGstin(g); setForm({ ...form, gstNumber: g, ...(sc && { stateCode: sc }), ...(g.length === 15 && !form.panNumber && { panNumber: g.slice(2, 12) }) }); }} />
+                      {form.gstNumber.length === 15 && gstinProblem(form.gstNumber) && <span className="form-hint" style={{ color: 'var(--red-light)' }}>{gstinProblem(form.gstNumber)}</span>}
+                      {!form.gstNumber && <span className="form-hint">Leave blank for unregistered buyers (B2C).</span>}
                     </div>
                     <div className="form-group">
                       <label className="form-label">PAN Number</label>

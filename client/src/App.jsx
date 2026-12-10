@@ -16,6 +16,7 @@ import Suppliers from './pages/Suppliers/Suppliers';
 import Customers from './pages/Customers/Customers';
 import Purchases from './pages/Purchases/Purchases';
 import Challans from './pages/Challans/Challans';
+import Invoices from './pages/Invoices/Invoices';
 import ViewChallan from './pages/Public/ViewChallan';
 import Inventory from './pages/Inventory/Inventory';
 import LowStock from './pages/Inventory/LowStock';
@@ -86,6 +87,7 @@ export default function App() {
             <Route path="customers" element={<Customers />} />
             <Route path="purchases" element={<Purchases />} />
             <Route path="challans" element={<Challans />} />
+            <Route path="invoices" element={<Invoices />} />
             <Route path="inventory" element={<Inventory />} />
             <Route path="low-stock" element={<LowStock />} />
             <Route path="adjustments" element={<Adjustments />} />
