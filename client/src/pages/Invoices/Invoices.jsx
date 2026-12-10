@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Plus, Search, Printer, Edit2, Ban, Loader2, FileText, SearchX, Download, Truck, Building2 } from 'lucide-react';
+import { Plus, Search, Printer, Edit2, Ban, Loader2, FileText, SearchX, Download, Truck, Building2, Sparkles, Trash2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '../../utils/api';
 import { useAuthStore } from '../../store/authStore';
@@ -24,6 +24,8 @@ const TABS = [
 export default function Invoices() {
   const role = useAuthStore((s) => s.user?.role);
   const canMoney = ['ADMIN', 'MANAGER', 'ACCOUNTANT'].includes(role);
+  const canDemo = ['ADMIN', 'MANAGER'].includes(role);
+  const [demoBusy, setDemoBusy] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -52,6 +54,16 @@ export default function Invoices() {
   }, [location.state, navigate]);
 
   const sm = data?.summary || {};
+  const toggleDemo = async () => {
+    const removing = sm.demoCount > 0;
+    if (removing && !confirm(`Remove the ${sm.demoCount} demo invoices and demo customers?`)) return;
+    setDemoBusy(true);
+    try {
+      if (removing) { await api.delete('/invoices/demo'); toast.success('Demo invoices removed'); }
+      else { const { data: d } = await api.post('/invoices/demo'); toast.success(`${d.created} demo invoices added — open one and press Print`); }
+      load();
+    } catch (err) { toast.error(err.response?.data?.error || 'Could not do that'); } finally { setDemoBusy(false); }
+  };
   const exportCsv = async () => {
     const { data: all } = await api.get('/invoices', { params: { limit: 2000, status: 'ALL', search: q || undefined } });
     downloadCsv(`sales-invoices-${new Date().toISOString().slice(0, 10)}.csv`,
@@ -68,6 +80,13 @@ export default function Invoices() {
           <p style={{ color: 'var(--text-secondary)', fontSize: 13 }}>GST tax invoices — create, print and collect payment</p>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
+          {canDemo && data && (
+            <button className="btn btn-secondary" onClick={toggleDemo} disabled={demoBusy}
+              title={sm.demoCount ? 'Delete the sample invoices and sample customers' : 'Add 5 sample invoices to see how it works. They use their own DEMO numbers and do not touch stock.'}>
+              {demoBusy ? <Loader2 size={15} className="spin" /> : sm.demoCount ? <Trash2 size={15} /> : <Sparkles size={15} />}
+              {sm.demoCount ? 'Remove demo invoices' : 'Add demo invoices'}
+            </button>
+          )}
           <button className="btn btn-secondary" onClick={exportCsv} disabled={!data?.total}><Download size={15} /> Export</button>
           <button className="btn btn-primary" onClick={() => setForm({})}><Plus size={16} /> New invoice</button>
         </div>
@@ -97,7 +116,12 @@ export default function Invoices() {
               {q || tab ? <SearchX size={40} /> : <FileText size={40} />}
               <h3>{q || tab ? 'No invoices match' : 'No invoices yet'}</h3>
               <p>{q || tab ? 'Try another search or tab.' : 'Make your first GST invoice. Customers, HSN and tax are filled in for you.'}</p>
-              {!q && !tab && <button className="btn btn-primary" onClick={() => setForm({})}><Plus size={15} /> New invoice</button>}
+              {!q && !tab && (
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
+                  <button className="btn btn-primary" onClick={() => setForm({})}><Plus size={15} /> New invoice</button>
+                  {canDemo && <button className="btn btn-secondary" onClick={toggleDemo} disabled={demoBusy}><Sparkles size={15} /> Add demo invoices</button>}
+                </div>
+              )}
             </div>
           ) : (
             <>
@@ -108,7 +132,7 @@ export default function Invoices() {
                     {data.invoices.map((r) => (
                       <tr key={r.id} className="clickable" onClick={() => setViewId(r.id)} tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && setViewId(r.id)}>
                         <td>
-                          <div className="ch-number mono">{r.invoiceNo}</div>
+                          <div className="ch-number mono">{r.invoiceNo} {r.invoiceNo.startsWith('DEMO/') && <span className="badge badge-yellow" style={{ fontFamily: 'inherit' }}>Demo</span>}</div>
                           <div className="ch-sub">{fmtDay(r.invoiceDate)}{r.saleId && <> · <Truck size={11} style={{ verticalAlign: -1 }} /> challan</>}</div>
                         </td>
                         <td>
@@ -225,6 +249,7 @@ function InvoiceView({ id, canMoney, onClose, onChanged, onEdit }) {
       >
         {!inv ? <div style={{ display: 'grid', placeItems: 'center', height: 240 }}><Loader2 className="spin" size={22} /></div> : (
           <div className="inv-view">
+            {inv.fy === 'DEMO' && <div className="alert inv-info"><Sparkles size={16} /><div>Sample invoice — not a real sale. It prints with a SAMPLE stamp and didn't change stock.</div></div>}
             {cancelled && <div className="alert vc-warn"><Ban size={16} /><div>Cancelled {fmtDay(inv.cancelledAt)}{inv.cancelReason ? ` — ${inv.cancelReason}` : ''}. Stock was returned.</div></div>}
             {!inv.company?.gstin && <div className="alert vc-warn"><Building2 size={16} /><div>Your GSTIN isn't set — add it in Settings → Company &amp; invoice before printing.</div></div>}
             <div className="ch-detail-grid">

@@ -12,6 +12,7 @@ const { getProfile } = require('./company.routes');
 const router = express.Router();
 router.use(authenticate);
 const CANCEL_ROLES = ['ADMIN', 'MANAGER', 'ACCOUNTANT'];
+const DEMO_FY = 'DEMO'; // sample invoices live in their own series
 
 const str = (v, max = 200) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
 const num = (v) => (typeof v === 'string' ? parseFloat(v.replace(/[,₹\s]/g, '')) : Number(v));
@@ -180,6 +181,7 @@ router.get('/', asyncHandler(async (req, res) => {
   // Summary for the cards (issued invoices only)
   const monthStart = new Date(); monthStart.setUTCDate(1); monthStart.setUTCHours(0, 0, 0, 0);
   const fyStart = new Date(`${fyOf(new Date()).slice(0, 4)}-04-01T00:00:00Z`);
+  const demoCount = await prisma.invoice.count({ where: { fy: DEMO_FY } });
   const [month, fy, all] = await Promise.all([
     prisma.invoice.aggregate({ where: { status: 'ISSUED', invoiceDate: { gte: monthStart } }, _sum: { grandTotal: true, cgst: true, sgst: true, igst: true }, _count: true }),
     prisma.invoice.aggregate({ where: { status: 'ISSUED', invoiceDate: { gte: fyStart } }, _sum: { grandTotal: true }, _count: true }),
@@ -194,6 +196,7 @@ router.get('/', asyncHandler(async (req, res) => {
       monthSales: n(month._sum.grandTotal), monthCount: month._count,
       monthGst: n(Number(month._sum.cgst || 0) + Number(month._sum.sgst || 0) + Number(month._sum.igst || 0)),
       fySales: n(fy._sum.grandTotal), fyCount: fy._count,
+      demoCount,
       outstanding: n(outstanding), unpaidCount: all.filter((r) => (allPaid[r.id] || 0) < Number(r.grandTotal) - 0.5).length,
     },
   });
@@ -206,6 +209,93 @@ router.get('/next-number', asyncHandler(async (req, res) => {
   const fy = fyOf(date);
   const last = await prisma.invoice.findFirst({ where: { fy }, orderBy: { seq: 'desc' }, select: { seq: true } });
   res.json({ invoiceNo: `${company.invoicePrefix}/${fyShort(fy)}/${String((last?.seq || 0) + 1).padStart(4, '0')}`, fy });
+}));
+
+// ─── Demo invoices: a separate "DEMO" series that never uses real numbers or stock ─
+const DEMO_NOTE = 'Demo customer — removed with “Remove demo invoices”.';
+const DEMO_BUYERS = [
+  { name: 'Rakesh Gupta', company: 'Gupta Hardware Stores (Demo)', gstNumber: null, sameState: true, city: 'Ghaziabad', address: 'Shop 14, Navyug Market', pincode: '201001', phone: '9810000001' },
+  { name: 'Sunil Patil', company: 'Patil Motors Pvt Ltd (Demo)', gstNumber: '27AAPFU0939F1ZV', city: 'Pune', address: 'Plot 7, MIDC Bhosari', pincode: '411026', phone: '9822000002' },
+  { name: 'Walk-in buyer (Demo)', company: null, gstNumber: null, sameState: true, city: null, address: null, phone: null },
+  { name: 'Amit Verma', company: 'Verma Fabricators (Demo)', gstNumber: null, sameState: true, city: 'Noida', address: 'B-22, Sector 63', pincode: '201301', phone: '9899000003' },
+];
+
+router.post('/demo', authorize('ADMIN', 'MANAGER'), asyncHandler(async (req, res) => {
+  const company = await getProfile();
+  if (!company.stateCode) throw httpError(400, 'Fill in Settings → Company & invoice first (your state decides the tax).');
+  if (await prisma.invoice.count({ where: { fy: DEMO_FY } })) throw httpError(409, 'Demo invoices are already there.');
+  const products = await prisma.product.findMany({
+    where: { isActive: true, price: { gt: 0 } }, orderBy: { updatedAt: 'desc' }, take: 8,
+    select: { id: true, name: true, price: true, hsnCode: true, gstPercent: true, unit: true },
+  });
+  const item = (i, quantity, extra = {}) => {
+    const p = products[i % Math.max(products.length, 1)];
+    return p
+      ? { productId: p.id, description: p.name, hsn: p.hsnCode || '73269099', quantity, unit: p.unit || 'pcs', rate: Number(p.price), discountPct: 0, gstRate: Number(p.gstPercent ?? 18), ...extra }
+      : { productId: null, description: `Steel bracket set ${i + 1}`, hsn: '73269099', quantity, unit: 'pcs', rate: 450 + i * 120, discountPct: 0, gstRate: 18, ...extra };
+  };
+  const service = (description, hsn, rate) => ({ productId: null, description, hsn, quantity: 1, unit: 'job', rate, discountPct: 0, gstRate: 18 });
+  const daysAgo = (n) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); d.setUTCDate(d.getUTCDate() - n); return d; };
+
+  const created = await prisma.$transaction(async (tx) => {
+    const buyers = [];
+    for (const b of DEMO_BUYERS) {
+      const stateCode = b.gstNumber ? stateOfGstin(b.gstNumber) : company.stateCode;
+      buyers.push(await tx.customer.create({
+        data: { name: b.name, company: b.company, gstNumber: b.gstNumber, panNumber: b.gstNumber ? b.gstNumber.slice(2, 12) : null, stateCode,
+          state: STATES[stateCode], city: b.city, address: b.address, pincode: b.pincode || null, phone: b.phone, notes: DEMO_NOTE },
+      }));
+    }
+    const plans = [
+      { buyer: 0, days: 1, items: [item(0, 12), item(1, 6, { discountPct: 5 })], paymentTerms: '30 days', dueIn: 30 },
+      { buyer: 1, days: 3, items: [item(2, 25), item(3, 10), service('Freight & packing', '9965', 1500)], paymentTerms: 'Advance',
+        dispatchedVia: 'VRL Logistics', vehicleNo: 'UP16AB1234', ewayBillNo: '351234567890', lrNo: 'VRL/88213', destination: 'Pune', buyerOrderNo: 'PO/PM/1182' },
+      { buyer: 2, days: 4, items: [item(4, 2)], paymentTerms: 'Cash' },
+      { buyer: 3, days: 6, items: [item(5, 40, { discountPct: 10 }), service('Installation charges', '9987', 2500)], paymentTerms: '15 days', dueIn: 15, buyerOrderNo: 'VF-2231' },
+      { buyer: 1, days: 9, items: [item(6, 15), item(7, 8)], paymentTerms: '45 days', dueIn: 45, dispatchedVia: 'By road', vehicleNo: 'MH12XY4455' },
+    ];
+    const out = [];
+    let seq = 0;
+    for (const pl of plans) {
+      seq += 1;
+      const c = buyers[pl.buyer];
+      const interState = c.stateCode !== company.stateCode;
+      const { lines, totals } = totalsData(pl.items.map((l, i) => ({ ...l, position: i })), interState, true);
+      const invoiceDate = daysAgo(pl.days);
+      out.push(await tx.invoice.create({
+        data: {
+          invoiceNo: `DEMO/${String(seq).padStart(4, '0')}`, fy: DEMO_FY, seq, invoiceDate, stockDeducted: false,
+          dueDate: pl.dueIn ? new Date(invoiceDate.getTime() + pl.dueIn * 86400000) : null,
+          customerId: c.id, buyerName: c.company || c.name, buyerAddress: [c.address, [c.city, c.pincode].filter(Boolean).join(' - ')].filter(Boolean).join(', ') || null,
+          buyerGstin: c.gstNumber, buyerPan: c.panNumber, buyerPhone: c.phone, buyerStateCode: c.stateCode, placeOfSupply: c.stateCode, interState,
+          paymentTerms: pl.paymentTerms, dispatchedVia: pl.dispatchedVia || null, vehicleNo: pl.vehicleNo || null, ewayBillNo: pl.ewayBillNo || null,
+          lrNo: pl.lrNo || null, destination: pl.destination || null, buyerOrderNo: pl.buyerOrderNo || null,
+          notes: 'Sample invoice to show the layout — not a real sale.', terms: company.invoiceTerms,
+          ...totals, createdById: req.user.id, items: { create: lines },
+        },
+      }));
+    }
+    return out;
+  }, TX_OPTIONS);
+  logAudit(req, 'CREATE', 'invoices', 'demo', { newData: { demoInvoices: created.length } });
+  res.status(201).json({ created: created.length });
+}));
+
+router.delete('/demo', authorize('ADMIN', 'MANAGER'), asyncHandler(async (req, res) => {
+  const ids = (await prisma.invoice.findMany({ where: { fy: DEMO_FY }, select: { id: true } })).map((x) => x.id);
+  const paid = ids.length ? await prisma.accountEntry.count({ where: { invoiceId: { in: ids } } }) : 0;
+  if (paid) throw httpError(400, 'Receipts were recorded against demo invoices. Delete those in the Day Book first.');
+  await prisma.$transaction(async (tx) => {
+    await tx.invoice.deleteMany({ where: { fy: DEMO_FY } }); // items cascade
+    const demoCustomers = await tx.customer.findMany({ where: { notes: DEMO_NOTE }, select: { id: true } });
+    for (const c of demoCustomers) {
+      const used = await tx.sale.count({ where: { customerId: c.id } }) + await tx.invoice.count({ where: { customerId: c.id } }) + await tx.accountEntry.count({ where: { customerId: c.id } });
+      if (used) await tx.customer.update({ where: { id: c.id }, data: { isActive: false } });
+      else await tx.customer.delete({ where: { id: c.id } });
+    }
+  }, TX_OPTIONS);
+  logAudit(req, 'DELETE', 'invoices', 'demo', { oldData: { demoInvoices: ids.length } });
+  res.json({ removed: ids.length });
 }));
 
 router.get('/:id', asyncHandler(async (req, res) => {
@@ -262,7 +352,7 @@ router.put('/:id', asyncHandler(async (req, res) => {
     if (!old) throw httpError(404, 'Invoice not found.');
     if (old.status === 'CANCELLED') throw httpError(400, 'A cancelled invoice cannot be edited.');
     const invoiceDate = dateOrNull(req.body.invoiceDate, 'Invoice date') || old.invoiceDate;
-    if (fyOf(invoiceDate) !== old.fy) throw httpError(400, `The date must stay in financial year ${old.fy} (the number belongs to it).`);
+    if (old.fy !== DEMO_FY && fyOf(invoiceDate) !== old.fy) throw httpError(400, `The date must stay in financial year ${old.fy} (the number belongs to it).`);
     const header = await buildHeader(tx, req.body, company);
     const { lines, totals } = totalsData(await buildLines(tx, req.body.items), header.interState, req.body.roundOff !== false);
 

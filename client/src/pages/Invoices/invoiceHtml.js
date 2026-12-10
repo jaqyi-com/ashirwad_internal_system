@@ -62,7 +62,7 @@ function page(inv, copyLabel, qrSvg) {
 
   return `<section class="pg">
 <div class="top"><span></span><span class="title">TAX INVOICE</span><span class="copy">(${e(copyLabel)})</span></div>
-${inv.status === 'CANCELLED' ? '<div class="void">CANCELLED</div>' : ''}
+${inv.status === 'CANCELLED' ? '<div class="void">CANCELLED</div>' : inv.fy === 'DEMO' ? '<div class="void">SAMPLE</div>' : ''}
 <table class="frame"><tr>
 <td class="half">
   <div class="blk seller"><div class="nm big">${e(c.name || '')}</div><div>${lines(sellerAddr)}</div>
