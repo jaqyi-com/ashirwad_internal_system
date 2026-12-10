@@ -3,6 +3,7 @@ import { Toaster } from 'react-hot-toast';
 import { useAuthStore } from './store/authStore';
 import { useThemeStore } from './store/themeStore';
 import { useEffect } from 'react';
+import { renewSession } from './utils/api';
 
 import Layout from './components/Layout/Layout';
 import TopLoadingBar from './components/Common/TopLoadingBar';
@@ -45,6 +46,11 @@ export default function App() {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  // Renew the session each time the site opens, so it never runs out while in use.
+  useEffect(() => {
+    if (localStorage.getItem('refreshToken')) renewSession().catch(() => {});
+  }, []);
 
   return (
     <ErrorBoundary>

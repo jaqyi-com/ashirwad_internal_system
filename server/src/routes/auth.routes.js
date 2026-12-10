@@ -29,13 +29,15 @@ const recordFail = (key) => {
 
 const router = express.Router();
 
+// Stay signed in until you sign out: tokens last a year and are renewed whenever the
+// web or the app opens, so an active user is never logged out. Every request still checks
+// the user is active, so deactivating a user (Users page) cuts them off straight away.
+const ACCESS_TTL = process.env.JWT_ACCESS_TTL || '365d';
+const REFRESH_TTL = process.env.JWT_REFRESH_TTL || '365d';
+
 const generateTokens = (userId) => {
-  const accessToken = jwt.sign({ userId }, process.env.JWT_SECRET, {
-    expiresIn: process.env.JWT_EXPIRES_IN || '15m',
-  });
-  const refreshToken = jwt.sign({ userId }, process.env.JWT_REFRESH_SECRET, {
-    expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '7d',
-  });
+  const accessToken = jwt.sign({ userId }, process.env.JWT_SECRET, { expiresIn: ACCESS_TTL });
+  const refreshToken = jwt.sign({ userId }, process.env.JWT_REFRESH_SECRET, { expiresIn: REFRESH_TTL });
   return { accessToken, refreshToken };
 };
 
@@ -72,10 +74,14 @@ router.post('/refresh', asyncHandler(async (req, res) => {
   const { refreshToken } = req.body;
   if (!refreshToken) return res.status(401).json({ error: 'Refresh token required.' });
 
-  const decoded = jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET);
-  const user = await prisma.user.findUnique({ where: { id: decoded.userId } });
+  let decoded;
+  try { decoded = jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET); }
+  catch { return res.status(401).json({ error: 'Session expired. Please sign in again.' }); }
+  const user = await prisma.user.findUnique({ where: { id: decoded.userId }, select: { id: true, isActive: true } });
 
-  if (!user || user.refreshToken !== refreshToken) {
+  // Each device keeps its own session (phone and web together), so the token isn't
+  // compared with a single stored one; a deactivated user can't renew.
+  if (!user || !user.isActive) {
     return res.status(401).json({ error: 'Invalid refresh token.' });
   }
 

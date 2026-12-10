@@ -20,12 +20,41 @@ api.interceptors.request.use(async (config) => {
   return config;
 });
 
-// Handle 401 — clear token (auth context handles navigation)
+// One renewal at a time: requests that fail together wait for the same new token.
+let renewing: Promise<string> | null = null;
+export function renewSession(): Promise<string> {
+  if (!renewing) {
+    renewing = (async () => {
+      const refreshToken = await SecureStore.getItemAsync('refresh_token');
+      if (!refreshToken) throw Object.assign(new Error('Not signed in'), { response: { status: 401 } });
+      const { data } = await axios.post(`${BASE_URL}/auth/refresh`, { refreshToken }, { timeout: 15000 });
+      await SecureStore.setItemAsync('auth_token', data.accessToken);
+      await SecureStore.setItemAsync('refresh_token', data.refreshToken);
+      return data.accessToken as string;
+    })().finally(() => { setTimeout(() => { renewing = null; }, 0); });
+  }
+  return renewing;
+}
+
+export async function clearSession() {
+  await SecureStore.deleteItemAsync('auth_token');
+  await SecureStore.deleteItemAsync('refresh_token');
+}
+
+// On 401, renew the session once and retry; sign out only if renewal is refused.
 api.interceptors.response.use(
   (res) => res,
   async (err) => {
-    if (err.response?.status === 401) {
-      await SecureStore.deleteItemAsync('auth_token');
+    const original = err.config;
+    if (err.response?.status === 401 && original && !original._retry && !String(original.url).includes('/auth/')) {
+      original._retry = true;
+      try {
+        const token = await renewSession();
+        original.headers.Authorization = `Bearer ${token}`;
+        return api(original);
+      } catch (e: any) {
+        if (e?.response?.status === 401) await clearSession();
+      }
     }
     return Promise.reject(err);
   }

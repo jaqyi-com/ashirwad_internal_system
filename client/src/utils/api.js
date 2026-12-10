@@ -27,14 +27,11 @@ api.interceptors.response.use(
   },
   async (error) => {
     const original = error.config;
-    if (error.response?.status === 401 && !original._retry) {
+    if (error.response?.status === 401 && !original._retry && !original.url?.startsWith('/auth/login')) {
       original._retry = true;
       try {
-        const refreshToken = localStorage.getItem('refreshToken');
-        const { data } = await axios.post('/api/auth/refresh', { refreshToken });
-        localStorage.setItem('accessToken', data.accessToken);
-        localStorage.setItem('refreshToken', data.refreshToken);
-        original.headers.Authorization = `Bearer ${data.accessToken}`;
+        const accessToken = await renewSession();
+        original.headers.Authorization = `Bearer ${accessToken}`;
         return api(original);
       } catch {
         useLoadingStore.getState().stopLoading();
@@ -47,5 +44,21 @@ api.interceptors.response.use(
     return Promise.reject(error);
   }
 );
+
+// One renewal at a time: requests that fail together all wait for the same new token.
+let renewing = null;
+export function renewSession() {
+  if (!renewing) {
+    renewing = (async () => {
+      const refreshToken = localStorage.getItem('refreshToken');
+      if (!refreshToken) throw new Error('Not signed in');
+      const { data } = await axios.post('/api/auth/refresh', { refreshToken });
+      localStorage.setItem('accessToken', data.accessToken);
+      localStorage.setItem('refreshToken', data.refreshToken);
+      return data.accessToken;
+    })().finally(() => { setTimeout(() => { renewing = null; }, 0); });
+  }
+  return renewing;
+}
 
 export default api;
