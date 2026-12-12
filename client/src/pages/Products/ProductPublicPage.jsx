@@ -16,7 +16,9 @@ export default function ProductPublicPage() {
   const [lightbox, setLightbox] = useState(false);
 
   useEffect(() => {
-    axios.get(`${API}/public/products/${id}`)
+    // Signed-in staff get price, stock and shelf location; everyone else gets the product details only.
+    const token = localStorage.getItem('accessToken');
+    axios.get(`${API}/public/products/${id}`, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined)
       .then(r => { setProduct(r.data); setLoading(false); })
       .catch(() => { setError('Product not found or no longer available.'); setLoading(false); });
   }, [id]);
@@ -119,7 +121,8 @@ export default function ProductPublicPage() {
 
           {/* Info */}
           <div style={styles.infoCol}>
-            {/* Price block */}
+            {/* Price block — staff only */}
+            {product.price !== undefined && (
             <div style={styles.priceBlock}>
               <div>
                 <div style={{ fontSize: 12, color: '#8892a4', marginBottom: 4 }}>Base Price (excl. GST)</div>
@@ -131,6 +134,7 @@ export default function ProductPublicPage() {
                 <div style={{ ...styles.bigPrice, color: '#10b981' }}>{formatCurrency(priceWithGst)}</div>
               </div>
             </div>
+            )}
 
             {/* Detail rows */}
             <div style={styles.detailRows}>

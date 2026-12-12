@@ -147,6 +147,13 @@ model Product {
   barcode        String?
   hsnCode        String?
   isActive       Boolean     @default(true)
+
+  // Public website (ashirwadenterprises.site). Off by default: internal names often carry
+  // customer names and their part numbers, so a product is shown only under its publicName.
+  showOnWebsite     Boolean  @default(false)
+  publicName        String?
+  publicDescription String?
+
   createdAt      DateTime    @default(now())
   updatedAt      DateTime    @updatedAt
 
@@ -158,6 +165,7 @@ model Product {
   stockAdjustments      StockAdjustment[]
   images                ProductImage[]
 
+  @@index([showOnWebsite, isActive])
   @@map("products")
 }
 

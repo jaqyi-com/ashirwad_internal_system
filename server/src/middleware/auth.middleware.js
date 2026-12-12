@@ -47,4 +47,18 @@ const authorize = (...roles) => (req, res, next) => {
   next();
 };
 
-module.exports = { authenticate, authorize, forgetUser };
+// For public routes that show extra fields to signed-in staff: returns the user, or null
+// for anyone without a valid token (never throws).
+const optionalUser = async (req) => {
+  try {
+    const h = req.headers.authorization;
+    if (!h || !h.startsWith('Bearer ')) return null;
+    const decoded = jwt.verify(h.split(' ')[1], process.env.JWT_SECRET);
+    const user = await findUser(decoded.userId);
+    return user && user.isActive ? user : null;
+  } catch {
+    return null;
+  }
+};
+
+module.exports = { authenticate, authorize, forgetUser, optionalUser };

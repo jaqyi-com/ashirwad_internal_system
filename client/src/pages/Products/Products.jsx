@@ -23,6 +23,7 @@ const INITIAL_FORM = {
   price: '', purchasePrice: '', gstPercent: '18',
   currentStock: '0', unit: 'pcs', coatingTypeId: '', barcode: '', hsnCode: '',
   customGst: '',
+  showOnWebsite: false, publicName: '', publicDescription: '',
 };
 
 const csvCell = (v) => {
@@ -117,6 +118,7 @@ export default function Products() {
       gstPercent: String(p.gstPercent ?? '18'), currentStock: String(p.currentStock ?? '0'),
       unit: p.unit || 'pcs', coatingTypeId: p.coatingTypeId || '', barcode: p.barcode || '',
       hsnCode: p.hsnCode || '', customGst: isCustomGst ? String(p.gstPercent) : '',
+      showOnWebsite: !!p.showOnWebsite, publicName: p.publicName || '', publicDescription: p.publicDescription || '',
     });
     resetImageState();
     setShowForm(true);
@@ -158,6 +160,7 @@ export default function Products() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!form.name.trim()) { toast.error('Product name is required'); return; }
+    if (form.showOnWebsite && !form.publicName.trim()) { toast.error('Add a public name before showing this product on the website'); return; }
     setSaving(true);
     try {
       const payload = {
@@ -177,6 +180,9 @@ export default function Products() {
         coatingTypeId: form.coatingTypeId || null,
         barcode: form.barcode || null,
         hsnCode: form.hsnCode || null,
+        showOnWebsite: form.showOnWebsite,
+        publicName: form.publicName.trim() || null,
+        publicDescription: form.publicDescription.trim() || null,
       };
       const { data: saved } = editProduct
         ? await api.put(`/products/${editProduct.id}`, payload)
@@ -321,6 +327,7 @@ export default function Products() {
                             {p.partNumber && p.company && <span className="dot-sep" />}
                             {p.company && <span>{p.company}</span>}
                             {p.coatingType && <span className="badge badge-gray" style={{ height: 18, fontSize: 10.5 }}>{p.coatingType.name}</span>}
+                            {p.showOnWebsite && <span className="badge badge-green" style={{ height: 18, fontSize: 10.5 }} title={`On website as “${p.publicName}”`}>Website</span>}
                           </div>
                         </div>
                       </div>
@@ -518,6 +525,27 @@ export default function Products() {
               <div className="form-group">
                 <label className="form-label" htmlFor="p-desc">Description</label>
                 <textarea id="p-desc" className="form-textarea" rows={3} value={form.description} onChange={(e) => setField('description', e.target.value)} placeholder="Short description for staff and customers" />
+              </div>
+            </div>
+          </section>
+
+          <section className="form-section">
+            <div className="form-section-head"><div className="form-section-title">Public website</div></div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <label className="inv-check" style={{ display: 'flex', gap: 8, alignItems: 'center', fontWeight: 500 }}>
+                <input type="checkbox" checked={form.showOnWebsite} onChange={(e) => setField('showOnWebsite', e.target.checked)} />
+                Show this product on ashirwadenterprises.site
+              </label>
+              <span className="form-hint">
+                Visitors see only the public name, public description, category, coating and product photos. Never the internal name, part number, drawings, price, stock or supplier. Don’t put customer names or customer part numbers in the public name.
+              </span>
+              <div className="form-group">
+                <label className="form-label" htmlFor="p-pubname">Public name {form.showOnWebsite && <span>*</span>}</label>
+                <input id="p-pubname" className="form-input" value={form.publicName} onChange={(e) => setField('publicName', e.target.value)} placeholder="e.g. U-Bracket 56×43×0.8 mm" required={form.showOnWebsite} maxLength={200} />
+              </div>
+              <div className="form-group">
+                <label className="form-label" htmlFor="p-pubdesc">Public description</label>
+                <textarea id="p-pubdesc" className="form-textarea" rows={3} value={form.publicDescription} onChange={(e) => setField('publicDescription', e.target.value)} placeholder="Material, thickness, finish, typical use — what a buyer needs to know" maxLength={4000} />
               </div>
             </div>
           </section>

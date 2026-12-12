@@ -119,7 +119,26 @@ router.get('/:id', authenticate, asyncHandler(async (req, res) => {
 }));
 
 // ─── POST /api/products  (create — JSON body) ─
+// Website publishing fields. A product can only go public under a public name, because
+// internal names often carry customer names and their part numbers.
+const websiteFields = (body, existing = {}) => {
+  const out = {};
+  if (body.publicName !== undefined) out.publicName = String(body.publicName || '').trim().slice(0, 200) || null;
+  if (body.publicDescription !== undefined) out.publicDescription = String(body.publicDescription || '').trim().slice(0, 4000) || null;
+  if (body.showOnWebsite !== undefined) out.showOnWebsite = body.showOnWebsite === true || body.showOnWebsite === 'true';
+  const show = out.showOnWebsite ?? existing.showOnWebsite ?? false;
+  const name = out.publicName !== undefined ? out.publicName : existing.publicName;
+  if (show && !name) {
+    const err = new Error('Add a public name before showing this product on the website.');
+    err.status = 400;
+    throw err;
+  }
+  return out;
+};
+
 router.post('/', authenticate, asyncHandler(async (req, res) => {
+  let web;
+  try { web = websiteFields(req.body); } catch (e) { return res.status(e.status || 400).json({ error: e.message }); }
   const {
     name, partNumber, description, specifications,
     categoryId, company, supplierId, location,
@@ -152,6 +171,7 @@ router.post('/', authenticate, asyncHandler(async (req, res) => {
         coatingTypeId: coatingTypeId || null,
         barcode:       barcode       || null,
         hsnCode:       hsnCode       || null,
+        ...web,
       },
     });
     return tx.product.update({
@@ -211,6 +231,8 @@ router.post('/:id/images', authenticate, imageUpload, asyncHandler(async (req, r
 router.put('/:id', authenticate, asyncHandler(async (req, res) => {
   const existing = await prisma.product.findUnique({ where: { id: req.params.id } });
   if (!existing) return res.status(404).json({ error: 'Product not found.' });
+  let web;
+  try { web = websiteFields(req.body, existing); } catch (e) { return res.status(e.status || 400).json({ error: e.message }); }
 
   const {
     name, partNumber, description, specifications,
@@ -247,6 +269,7 @@ router.put('/:id', authenticate, asyncHandler(async (req, res) => {
         coatingTypeId: coatingTypeId !== undefined ? coatingTypeId || null : existing.coatingTypeId,
         barcode:       barcode       !== undefined ? barcode       : existing.barcode,
         hsnCode:       hsnCode       !== undefined ? hsnCode       : existing.hsnCode,
+        ...web,
         ...(currentStock !== undefined && { currentStock: parseInt(currentStock) }),
         ...(minStock !== undefined && minStock !== '' && Number.isFinite(parseInt(minStock)) && { minStock: Math.max(0, parseInt(minStock)) }),
       },
