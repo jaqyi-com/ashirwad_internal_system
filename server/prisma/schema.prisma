@@ -165,6 +165,8 @@ model Product {
   stockAdjustments      StockAdjustment[]
   images                ProductImage[]
 
+  // 3D model of the part as an editable sheet-metal description (see server/src/utils/partModel.js)
+  model3d           Json?
   @@index([showOnWebsite, isActive])
   @@map("products")
 }

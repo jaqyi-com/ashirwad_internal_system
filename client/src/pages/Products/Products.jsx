@@ -1,9 +1,9 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense } from 'react';
 import api from '../../utils/api';
 import { formatCurrency, formatNumber, getStockStatus, GST_SLABS, thumbUrl } from '../../utils/helpers';
 import {
   Plus, Search, Edit2, Trash2, X, Package, Eye, ImagePlus, LayoutList, LayoutGrid,
-  Download, MapPin, ChevronLeft, ChevronRight, Info, SearchX,
+  Download, MapPin, ChevronLeft, ChevronRight, Info, SearchX, Box,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import imageCompression from 'browser-image-compression';
@@ -13,6 +13,9 @@ import Combobox from '../../components/Common/Combobox';
 import ActionMenu from '../../components/Common/ActionMenu';
 import { useDebounced } from '../../components/Common/popover';
 import './Products.css';
+
+// three.js is large: load the 3D screen only when it is opened.
+const Product3DModal = lazy(() => import('./Product3DModal'));
 
 const PAGE_SIZE = 24;
 const UNITS = ['pcs', 'kg', 'g', 'litre', 'ml', 'meter', 'cm', 'box', 'set', 'pair', 'roll'];
@@ -238,9 +241,13 @@ export default function Products() {
     return { amount: sp - pp, pct: ((sp - pp) / sp) * 100 };
   })();
 
+  const [modelProduct, setModelProduct] = useState(null);
+  const onModelSaved = (next) => setProducts((list) => list.map((x) => (x.id === next.id ? { ...x, ...next } : x)));
+
   const rowActions = (p) => [
     { label: 'View details', icon: Eye, onClick: () => setDetailProduct(p) },
     { label: 'Edit product', icon: Edit2, onClick: () => openEdit(p) },
+    { label: p.model3d ? '3D model ✓' : '3D model', icon: Box, onClick: () => setModelProduct(p) },
     { divider: true },
     { label: 'Delete', icon: Trash2, danger: true, onClick: () => handleDelete(p) },
   ];
@@ -365,6 +372,12 @@ export default function Products() {
           </table>
           <Pager page={page} totalPages={totalPages} total={total} onPage={setPage} />
         </div>
+      )}
+
+      {modelProduct && (
+        <Suspense fallback={<div className="modal-overlay"><div className="spinner" /></div>}>
+          <Product3DModal product={modelProduct} onClose={() => setModelProduct(null)} onSaved={onModelSaved} />
+        </Suspense>
       )}
 
       {detailProduct && (

@@ -1,11 +1,14 @@
 const express = require('express');
 const multer  = require('multer');
 const prisma  = require('../config/prisma');
+const { Prisma } = require('@prisma/client');
 const { asyncHandler } = require('../middleware/error.middleware');
 const { authenticate, authorize } = require('../middleware/auth.middleware');
 const { pageParams } = require('../utils/stock');
 const { logAudit } = require('../utils/audit');
 const { MAX_IMAGE_BYTES, saveImage, resolveImageList, pruneImages } = require('../utils/productImages');
+const { normalizeModel } = require('../utils/partModel');
+const { suggestModel } = require('../services/partModel.service');
 
 const router = express.Router();
 
@@ -224,6 +227,22 @@ router.post('/:id/images', authenticate, imageUpload, asyncHandler(async (req, r
     });
   }, { timeout: 30000 });
 
+  res.json(product);
+}));
+
+// ─── POST /api/products/:id/model3d/suggest  (AI reads photos + drawings; nothing is saved) ─
+router.post('/:id/model3d/suggest', authenticate, asyncHandler(async (req, res) => {
+  res.json(await suggestModel(req.params.id));
+}));
+
+// ─── PUT /api/products/:id/model3d  (save the checked 3D model; body null removes it) ─
+router.put('/:id/model3d', authenticate, asyncHandler(async (req, res) => {
+  const existing = await prisma.product.findUnique({ where: { id: req.params.id }, select: { id: true } });
+  if (!existing) return res.status(404).json({ error: 'Product not found.' });
+  const body = req.body?.model3d;
+  const model3d = body === null ? null : normalizeModel(body);
+  const product = await prisma.product.update({ where: { id: existing.id }, data: { model3d: model3d ?? Prisma.DbNull }, select: { id: true, model3d: true } });
+  logAudit(req, 'UPDATE', 'products', existing.id, { newData: { model3d: model3d ? 'saved' : 'removed' } });
   res.json(product);
 }));
 

@@ -45,6 +45,13 @@ router.get('/products/:id', asyncHandler(async (req, res) => {
  * numbers, specifications, design drawings, prices, stock, suppliers and shelf locations
  * are never included.
  */
+/** The 3D description without staff notes, or null unless it is marked for the website. */
+function publicModel(m) {
+  if (!m || typeof m !== 'object' || m.showOnWebsite !== true) return null;
+  const { notes, confidence, source, showOnWebsite, ...shape } = m;
+  return shape;
+}
+
 const publicRef = (id) => `AE-${id.slice(-6).toUpperCase()}`;
 
 router.get('/catalog', asyncHandler(async (req, res) => {
@@ -56,6 +63,7 @@ router.get('/catalog', asyncHandler(async (req, res) => {
       publicDescription: true,
       unit: true,
       productImages: true,
+      model3d: true,
       updatedAt: true,
       category: { select: { id: true, name: true } },
       coatingType: { select: { name: true } },
@@ -74,6 +82,8 @@ router.get('/catalog', asyncHandler(async (req, res) => {
       finish: p.coatingType?.name || null,
       unit: p.unit,
       images: (p.productImages || []).filter((u) => typeof u === 'string'),
+      // Only when staff ticked it: a customer's own design should not go public by default.
+      model3d: publicModel(p.model3d),
       updatedAt: p.updatedAt,
     }));
 
